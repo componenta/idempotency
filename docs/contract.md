@@ -48,6 +48,21 @@ It must not create a claim, consume a retry, extend a deadline or expose ownersh
 credentials. It may observe expiry just as acquisition does. A Retryable result
 is advisory; a subsequent acquire still has to win atomically.
 
+The optional privileged `UnknownAttemptProviderInterface::findUnknown(limit, after)`
+allows crash recovery even when the caller never retries and has lost its attempt ID.
+It returns at most `limit` immutable Attempt values, including logically expired
+Active leases and explicitly Unknown records, ordered lexicographically by the
+raw bytes of `(scope, key)`. The exclusive cursor is the previous page's last
+request; its fingerprint is ignored and its identity need not still exist. The
+limit must be positive. Discovery does not claim, renew, settle or expose owner
+credentials; observing expiry must not allow the record to become Active again.
+Pages are advisory, not a transactionally consistent snapshot across calls: a
+newly unknown record at or before the cursor is picked up on a subsequent sweep,
+and a concurrently settled record may already be stale. Reconciliation must
+still validate the exact attempt atomically. Only authorized operators may list
+attempts (including their scope, key and fingerprint). Do not use enumeration as
+an HTTP-facing query or automatically release discovered attempts.
+
 All owner mutations reject absent, terminal, stale or incorrect ownership with
 false. Recovery requires the exact current Unknown attempt; a new attempt or a
 terminal transition rejects the old reference. Expiry observation may materialize
@@ -65,7 +80,8 @@ All transitions must be linearizable per identity, including comparison, state
 change and creation. No read/check/write sequence without transactional locking
 or an atomic conditional operation. A rejected mutation has no effect except
 expiry observation. `StoreException` denotes infrastructure failures; a thrown
-write error does not prove rollback. A successful claim must be durable before
+write error does not prove rollback. An acquisition may have committed even if the acknowledgement was lost; Executor
+never calls the operation in that case. A successful claim must be durable before
 an external operation starts. A production backend must not silently lose live
 records (including via eviction, TTL, asynchronous replication failover or
 restore). If that cannot be guaranteed, its guarantee must be narrowed explicitly.
@@ -98,7 +114,26 @@ bytes are reclaimed by observation or pruning. This is a logical byte budget,
 not a PHP process memory limit; record overhead and caller-held copies are extra.
 MemoryStore does not support sharing across processes or threads. All its state is
 owned by the instance. Its clock callback is evaluated before reading mutable
-records; no suspension or application callbacks occur during transitions.
+records; no suspension or application callbacks occur during transitions. Fibers
+may overlap at clock and application-operation boundaries. Do not call the same
+store from asynchronous signal handlers or other out-of-band interrupt callbacks.
+Discovery scans the bounded map and sorts matching candidates, O(n + k log k)
+time and O(k) temporary references for k candidates after the cursor; production
+adapters may implement indexed keyset scans.
+
+## Transaction profiles for future adapters
+
+For external side effects, acquire a durably committed claim before invoking the
+provider, pass a stable downstream idempotency key and reconcile from the
+provider's authoritative state. A lease is not a fencing token for the provider.
+For a domain write entirely contained in one database transaction, a future
+adapter may offer an explicit transaction-scoped profile: serialize competing
+claims on the same physical write connection, perform the domain mutation and
+persist the terminal result in the same commit, and expose success only after
+commit acknowledgement. A confirmed rollback may permit a new claim; an
+ambiguous commit requires authoritative inspection. The base Executor neither
+opens nor commits that transaction and must not be used to imply these guarantees.
+Never apply this transaction-scoped exception to uncoordinated external effects.
 
 Future adapters must run equivalent contract scenarios plus real concurrent
 process, crash, lost acknowledgement, transaction and persistence tests. Do not

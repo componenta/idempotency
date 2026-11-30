@@ -541,5 +541,90 @@ final class ContractSuite
             $clock->time = 110;
             self::same(Unknown::class, get_class($inner->inspect($request)));
         };
+        yield 'orphan discovery finds expired active and explicitly unknown attempts without granting ownership' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock);
+            $short = new Policy(10, 30);
+            $long = new Policy(100, 30);
+            $make = static fn (string $scope, string $key): Request => Request::fromPayload($scope, $key, 'input');
+            $a = $store->acquire($make('a', '2'), $short);
+            $b = $store->acquire($make('a', '10'), $long);
+            $c = $store->acquire($make("a\0", '1'), $short);
+            $d = $store->acquire($make('aa', '1'), $short);
+            $live = $store->acquire($make('a', 'live'), $long);
+            $done = $store->acquire($make('a', 'done'), $short);
+            $retry = $store->acquire($make('a', 'retry'), $short);
+            self::same(true, $store->markUnknown($b));
+            self::same(true, $store->complete($done, 'done'));
+            self::same(true, $store->abandon($retry));
+            self::same([$b->attempt->id], self::attemptIds($store->findUnknown()));
+            $clock->time = 110;
+            $page = $store->findUnknown(2);
+            self::same([$b->attempt->id, $a->attempt->id], self::attemptIds($page));
+            self::same(Unknown::class, get_class($store->acquire($a->attempt->request, $short)));
+            self::same(true, $store->resolveCompleted($a->attempt, 'late'));
+            self::same([$c->attempt->id, $d->attempt->id], self::attemptIds($store->findUnknown(2, $page[1]->request)));
+            self::same([], $store->findUnknown(2, $d->attempt->request));
+            self::same([$b->attempt->id, $c->attempt->id, $d->attempt->id], self::attemptIds($store->findUnknown()));
+            self::same(InProgress::class, get_class($store->inspect($live->attempt->request)));
+            self::same('done', $store->inspect($done->attempt->request)->payload);
+            self::same(\Componenta\Idempotency\Retryable::class, get_class($store->inspect($retry->attempt->request)));
+            $clock->time = 100;
+            self::same([$b->attempt->id, $c->attempt->id, $d->attempt->id], self::attemptIds($store->findUnknown()));
+        };
+        yield 'orphan discovery is byte-exact and exclusive after an absent cursor' => static function (): void {
+            $store = new MemoryStore(new TestClock());
+            $p = new Policy(10, 30);
+            $claims = [];
+            foreach ([['z', 'a'], ['A', '1'], ['a', "a\0"], ['a', 'a'], ['a', 'B'], ['a', "\xff"]] as [$scope, $key]) {
+                $claim = $store->acquire(Request::fromPayload($scope, $key, 'input'), $p);
+                self::same(true, $store->markUnknown($claim));
+                $claims[] = $claim->attempt->id;
+            }
+            self::throws(\InvalidArgumentException::class, fn () => $store->findUnknown(0));
+            self::throws(\InvalidArgumentException::class, fn () => $store->findUnknown(-1));
+            self::same([$claims[1], $claims[4], $claims[3], $claims[2], $claims[5], $claims[0]], self::attemptIds($store->findUnknown()));
+            $cursor = Request::fromPayload('a', 'C', 'irrelevant');
+            self::same([$claims[3], $claims[2]], self::attemptIds($store->findUnknown(2, $cursor)));
+            $cursor = Request::fromPayload('a', 'a', 'different fingerprint');
+            self::same([$claims[2]], self::attemptIds($store->findUnknown(1, $cursor)));
+        };
+        yield 'clock suspension cannot let two acquisitions win or rewind a newer observation' => static function (): void {
+            $clock = new class implements \Psr\Clock\ClockInterface {
+                public int $time = 100;
+                public bool $suspend = true;
+                public function now(): \DateTimeImmutable
+                {
+                    $sample = $this->time;
+                    if ($this->suspend) {
+                        $this->suspend = false;
+                        \Fiber::suspend();
+                    }
+                    return new \DateTimeImmutable('@' . $sample);
+                }
+            };
+            $store = new MemoryStore($clock);
+            $request = Request::fromPayload('s', 'k', 'a');
+            $p = new Policy(10, 30);
+            $fiber = new \Fiber(static fn () => $store->acquire($request, $p));
+            $fiber->start();
+            $clock->time = 200;
+            $winner = $store->acquire($request, $p);
+            self::same(Claim::class, get_class($winner));
+            $fiber->resume();
+            $loser = $fiber->getReturn();
+            self::same(InProgress::class, get_class($loser));
+            self::same(210, $loser->leaseUntil);
+            self::same(true, $store->complete($winner, 'winner'));
+            self::same('winner', $store->inspect($request)->payload);
+            self::same(230, $store->inspect($request)->expiresAt);
+        };
+        yield from StateMatrixSuite::cases();
+    }
+
+    /** @param list<Attempt> $attempts @return list<string> */
+    private static function attemptIds(array $attempts): array
+    {
+        return array_map(static fn (Attempt $attempt): string => $attempt->id, $attempts);
     }
 }

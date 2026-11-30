@@ -6,7 +6,7 @@ namespace Componenta\Idempotency;
 use Componenta\Idempotency\Internal\{Record, State};
 use Psr\Clock\ClockInterface;
 
-final class MemoryStore implements StoreInterface, RecoveryStoreInterface, PrunableStoreInterface
+final class MemoryStore implements StoreInterface, RecoveryStoreInterface, PrunableStoreInterface, UnknownAttemptProviderInterface
 {
     /** @var array<string, Record> */
     private array $records = [];
@@ -57,6 +57,28 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         $now = $this->now();
         $record = $this->recordAt(self::key($request), $now);
         return $record === null ? null : self::status($record, $request);
+    }
+
+    #[\Override]
+    public function findUnknown(int $limit = 100, ?Request $after = null): array
+    {
+        if ($limit < 1) {
+            throw new \InvalidArgumentException('Discovery limit must be positive.');
+        }
+        $now = $this->now();
+        $attempts = [];
+        foreach ($this->records as $record) {
+            if ($record->state !== State::Unknown
+                && !($record->state === State::Active && $record->until <= $now)) {
+                continue;
+            }
+            $attempt = $record->attempt;
+            if ($after === null || self::compareIdentity($attempt->request, $after) > 0) {
+                $attempts[] = $attempt;
+            }
+        }
+        usort($attempts, static fn (Attempt $left, Attempt $right): int => self::compareIdentity($left->request, $right->request));
+        return array_slice($attempts, 0, $limit);
     }
 
     #[\Override]
@@ -158,6 +180,11 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     private static function key(Request $request): string
     {
         return strlen($request->scope) . ':' . $request->scope . $request->key;
+    }
+
+    private static function compareIdentity(Request $left, Request $right): int
+    {
+        return strcmp($left->scope, $right->scope) ?: strcmp($left->key, $right->key);
     }
 
     private function now(): int

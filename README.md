@@ -28,8 +28,12 @@ Low-level clients use `StoreInterface` to acquire, renew, complete, mark uncerta
 or abandon a claim. Abandon only after proving no side effects happened or can
 still happen. The optional `RecoveryStoreInterface` is an operator-facing port,
 not an HTTP-facing service. Its `inspect()` observes a retained operation without
-acquiring ownership; it can report a retryable record or absence. `PrunableStoreInterface` deletes expired terminal
-records, never unresolved ones. See the [normative contract](docs/contract.md).
+acquiring ownership; it can report a retryable record or absence.
+`UnknownAttemptProviderInterface` is an optional paginated discovery port for
+operator reconciliation after crashes, including expired active leases. Pass
+the last returned attempt's request as the cursor for the next page. Discovery
+never grants ownership or authorizes retry. `PrunableStoreInterface` deletes
+expired terminal records, never unresolved ones. See the [normative contract](docs/contract.md).
 
 The caller authenticates and authorizes before acquisition and replay, scopes
 keys by tenant/principal and operation, and supplies a stable fingerprint over
