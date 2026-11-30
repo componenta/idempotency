@@ -1,0 +1,216 @@
+<?php
+declare(strict_types=1);
+
+namespace Componenta\Idempotency;
+
+use Componenta\Idempotency\Internal\{Record, State};
+use Psr\Clock\ClockInterface;
+
+final class MemoryStore implements StoreInterface, RecoveryStoreInterface, PrunableStoreInterface
+{
+    /** @var array<string, Record> */
+    private array $records = [];
+    private ?int $lastTime = null;
+
+    public function __construct(private readonly ClockInterface $clock, private readonly int $capacity = 10000)
+    {
+        if ($capacity < 1) {
+            throw new \InvalidArgumentException('Capacity must be positive.');
+        }
+    }
+
+    #[\Override]
+    public function acquire(Request $request, Policy $policy): Claim|InProgress|Unknown|Completed|Conflict
+    {
+        $now = $this->now();
+        $key = self::key($request);
+        $record = $this->recordAt($key, $now);
+        if ($record !== null) {
+            if (!hash_equals($record->attempt->request->fingerprint, $request->fingerprint)) {
+                return Conflict::FingerprintMismatch;
+            }
+            switch ($record->state) {
+                case State::Active:
+                    return new InProgress($record->until);
+                case State::Unknown:
+                    return new Unknown($record->attempt);
+                case State::Completed:
+                    return new Completed($record->payload ?? throw new \LogicException('Missing result.'), $record->until);
+                case State::Retryable:
+                    break;
+            }
+        }
+        if ($record === null && count($this->records) >= $this->capacity) {
+            throw new StoreException('Memory store capacity reached; prune expired records.');
+        }
+        $until = self::deadline($now, $policy->leaseSeconds);
+        try {
+            $claim = new Claim(new Attempt($request, bin2hex(random_bytes(16))), bin2hex(random_bytes(32)));
+        } catch (\Random\RandomException $e) {
+            throw new StoreException('Cannot generate ownership credentials.', 0, $e);
+        }
+        $this->records[$key] = new Record($claim, $policy, $until);
+        return $claim;
+    }
+
+    #[\Override]
+    public function complete(Claim $claim, #[\SensitiveParameter] string $payload): bool
+    {
+        $now = $this->now();
+        $record = $this->owned($claim, $now);
+        return $record !== null && $this->settle($record, State::Completed, $now, $payload);
+    }
+
+    #[\Override]
+    public function renew(Claim $claim): bool
+    {
+        $now = $this->now();
+        $record = $this->owned($claim, $now);
+        if ($record === null || $record->state !== State::Active) {
+            return false;
+        }
+        $record->until = max($record->until, self::deadline($now, $record->policy->leaseSeconds));
+        return true;
+    }
+
+    #[\Override]
+    public function markUnknown(Claim $claim): bool
+    {
+        $record = $this->owned($claim, $this->now());
+        if ($record === null) {
+            return false;
+        }
+        $record->state = State::Unknown;
+        return true;
+    }
+
+    #[\Override]
+    public function abandon(Claim $claim): bool
+    {
+        $now = $this->now();
+        $record = $this->owned($claim, $now);
+        return $record !== null && $this->settle($record, State::Retryable, $now);
+    }
+
+    #[\Override]
+    public function resolveCompleted(Attempt $attempt, #[\SensitiveParameter] string $payload): bool
+    {
+        $now = $this->now();
+        $record = $this->matching($attempt, $now);
+        return $record !== null && $record->state === State::Unknown
+            && $this->settle($record, State::Completed, $now, $payload);
+    }
+
+    #[\Override]
+    public function resolveRetryable(Attempt $attempt): bool
+    {
+        $now = $this->now();
+        $record = $this->matching($attempt, $now);
+        return $record !== null && $record->state === State::Unknown
+            && $this->settle($record, State::Retryable, $now);
+    }
+
+    #[\Override]
+    public function pruneExpired(int $limit = 100): int
+    {
+        if ($limit < 1) {
+            throw new \InvalidArgumentException('Cleanup limit must be positive.');
+        }
+        $now = $this->now();
+        $removed = 0;
+        foreach ($this->records as $key => $record) {
+            if ($record->until <= $now && ($record->state === State::Completed || $record->state === State::Retryable)) {
+                unset($this->records[$key]);
+                if (++$removed === $limit) {
+                    break;
+                }
+            }
+        }
+        return $removed;
+    }
+
+    private function __clone() {}
+
+    public function __serialize(): array
+    {
+        throw new \LogicException('Memory stores must not be serialized.');
+    }
+
+    public function __unserialize(array $data): void
+    {
+        throw new \LogicException('Memory stores must not be unserialized.');
+    }
+
+    /** @return array{size: int, capacity: int} */
+    public function __debugInfo(): array
+    {
+        return ['size' => count($this->records), 'capacity' => $this->capacity];
+    }
+
+    private static function key(Request $request): string
+    {
+        return strlen($request->scope) . ':' . $request->scope . $request->key;
+    }
+
+    private function now(): int
+    {
+        try {
+            $now = $this->clock->now()->getTimestamp();
+        } catch (\Throwable $e) {
+            throw new StoreException('Cannot read store time.', 0, $e);
+        }
+        return $this->lastTime = max($now, $this->lastTime ?? $now);
+    }
+
+    private static function deadline(int $now, int $seconds): int
+    {
+        if ($now > PHP_INT_MAX - $seconds) {
+            throw new StoreException('Timestamp overflow.');
+        }
+        return $now + $seconds;
+    }
+
+    private function recordAt(string $key, int $now): ?Record
+    {
+        $record = $this->records[$key] ?? null;
+        if ($record === null || $now < $record->until) {
+            return $record;
+        }
+        if ($record->state === State::Active) {
+            $record->state = State::Unknown;
+        } elseif ($record->state === State::Completed || $record->state === State::Retryable) {
+            unset($this->records[$key]);
+            return null;
+        }
+        return $record;
+    }
+
+    private function matching(Attempt $attempt, int $now): ?Record
+    {
+        $record = $this->recordAt(self::key($attempt->request), $now);
+        if ($record === null || $record->attempt->id !== $attempt->id
+            || !hash_equals($record->attempt->request->fingerprint, $attempt->request->fingerprint)) {
+            return null;
+        }
+        return $record;
+    }
+
+    private function owned(Claim $claim, int $now): ?Record
+    {
+        $record = $this->matching($claim->attempt, $now);
+        if ($record === null || $record->claim === null || !hash_equals($record->claim->token(), $claim->token())) {
+            return null;
+        }
+        return $record;
+    }
+
+    private function settle(Record $record, State $state, int $now, ?string $payload = null): bool
+    {
+        $until = self::deadline($now, $record->policy->retentionSeconds);
+        $record->state = $state;
+        $record->until = $until;
+        $record->claim = null;
+        $record->payload = $payload;
+        return true;
+    }
+}

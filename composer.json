@@ -1,0 +1,24 @@
+{
+    "name": "componenta/idempotency",
+    "description": "Framework-independent idempotency contracts, ownership and conservative recovery",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "psr/clock": "^1.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^12.0"
+    },
+    "autoload": {
+        "psr-4": {"Componenta\\Idempotency\\": "src/"}
+    },
+    "autoload-dev": {
+        "psr-4": {"Componenta\\Idempotency\\Tests\\": "tests/"}
+    },
+    "scripts": {
+        "test": "phpunit",
+        "test:standalone": "@php tests/run.php"
+    },
+    "config": {"sort-packages": true}
+}
