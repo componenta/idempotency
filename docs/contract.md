@@ -117,9 +117,11 @@ owned by the instance. Its clock callback is evaluated before reading mutable
 records; no suspension or application callbacks occur during transitions. Fibers
 may overlap at clock and application-operation boundaries. Do not call the same
 store from asynchronous signal handlers or other out-of-band interrupt callbacks.
-Discovery scans the bounded map and sorts matching candidates, O(n + k log k)
-time and O(k) temporary references for k candidates after the cursor; production
-adapters may implement indexed keyset scans.
+Discovery lazily sorts the bounded map identities, O(n log n) time and O(n)
+key references. The index is invalidated on insertion/removal, not settlement
+or renewal. A warm page binary-searches the exclusive cursor and scans until
+its limit, O(log n + s) for s inspected records, with O(limit) returned values
+(up to the record capacity). Production adapters may use database indexes.
 
 ## Transaction profiles for future adapters
 

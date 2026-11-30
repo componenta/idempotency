@@ -12,6 +12,8 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     private array $records = [];
     private ?int $lastTime = null;
     private int $storedPayloadBytes = 0;
+    /** @var list<string>|null */
+    private ?array $orderedKeys = null;
 
     public function __construct(
         private readonly ClockInterface $clock,
@@ -48,6 +50,9 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
             throw new StoreException('Cannot generate ownership credentials.', 0, $e);
         }
         $this->records[$key] = new Record($claim, $policy, $until);
+        if ($record === null) {
+            $this->orderedKeys = null;
+        }
         return $claim;
     }
 
@@ -66,19 +71,20 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
             throw new \InvalidArgumentException('Discovery limit must be positive.');
         }
         $now = $this->now();
+        $keys = $this->orderedKeys();
         $attempts = [];
-        foreach ($this->records as $record) {
-            if ($record->state !== State::Unknown
-                && !($record->state === State::Active && $record->until <= $now)) {
-                continue;
-            }
-            $attempt = $record->attempt;
-            if ($after === null || self::compareIdentity($attempt->request, $after) > 0) {
-                $attempts[] = $attempt;
+        $count = count($keys);
+        for ($i = $this->firstAfter($keys, $after); $i < $count; ++$i) {
+            $record = $this->records[$keys[$i]];
+            if ($record->state === State::Unknown
+                || ($record->state === State::Active && $record->until <= $now)) {
+                $attempts[] = $record->attempt;
+                if (count($attempts) === $limit) {
+                    break;
+                }
             }
         }
-        usort($attempts, static fn (Attempt $left, Attempt $right): int => self::compareIdentity($left->request, $right->request));
-        return array_slice($attempts, 0, $limit);
+        return $attempts;
     }
 
     #[\Override]
@@ -182,6 +188,39 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         return strlen($request->scope) . ':' . $request->scope . $request->key;
     }
 
+    /** @return list<string> */
+    private function orderedKeys(): array
+    {
+        if ($this->orderedKeys === null) {
+            $keys = array_keys($this->records);
+            usort($keys, fn (string $left, string $right): int => self::compareIdentity(
+                $this->records[$left]->attempt->request,
+                $this->records[$right]->attempt->request,
+            ));
+            $this->orderedKeys = $keys;
+        }
+        return $this->orderedKeys;
+    }
+
+    /** @param list<string> $keys */
+    private function firstAfter(array $keys, ?Request $after): int
+    {
+        if ($after === null) {
+            return 0;
+        }
+        $low = 0;
+        $high = count($keys);
+        while ($low < $high) {
+            $middle = $low + intdiv($high - $low, 2);
+            if (self::compareIdentity($this->records[$keys[$middle]]->attempt->request, $after) <= 0) {
+                $low = $middle + 1;
+            } else {
+                $high = $middle;
+            }
+        }
+        return $low;
+    }
+
     private static function compareIdentity(Request $left, Request $right): int
     {
         return strcmp($left->scope, $right->scope) ?: strcmp($left->key, $right->key);
@@ -224,6 +263,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     {
         $this->storedPayloadBytes -= strlen($record->payload ?? '');
         unset($this->records[$key]);
+        $this->orderedKeys = null;
     }
 
     private static function status(Record $record, Request $request): InProgress|Unknown|Completed|Conflict|Retryable
