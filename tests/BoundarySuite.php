@@ -162,9 +162,14 @@ final class BoundarySuite
         yield 'default payload budget admits exactly 64 MiB and rejects any additional byte' => static function (): void {
             $store = new MemoryStore(new TestClock());
             $p = new Policy(10, 30);
-            $first = $store->acquire(Request::fromPayload('s', 'large', 'input'), $p);
+            // The budget counts logical retained bytes, not PHP's copy-on-write allocation.
+            // Reuse a 1 MiB string to reach 64 MiB without exhausting mutant subprocesses.
+            $chunk = str_repeat('x', 1024 * 1024);
+            for ($i = 0; $i < 64; ++$i) {
+                $claim = $store->acquire(Request::fromPayload('s', 'chunk-' . $i, 'input'), $p);
+                ContractSuite::same(true, $store->complete($claim, $chunk));
+            }
             $second = $store->acquire(Request::fromPayload('s', 'overflow', 'input'), $p);
-            ContractSuite::same(true, $store->complete($first, str_repeat('x', 64 * 1024 * 1024)));
             ContractSuite::throws(StoreException::class, fn () => $store->complete($second, 'x'));
             ContractSuite::same(InProgress::class, get_class($store->inspect($second->attempt->request)));
             ContractSuite::same(true, $store->complete($second, ''));
