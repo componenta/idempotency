@@ -444,5 +444,41 @@ final class ContractSuite
                 ob_end_clean();
             }
         };
+        yield 'attempt identity is required independently of the ownership token' => static function (): void {
+            $store = new MemoryStore(new TestClock());
+            $request = Request::fromPayload('s', 'k', 'a');
+            $policy = new Policy(10, 30);
+            $old = $store->acquire($request, $policy);
+            self::same(true, $store->abandon($old));
+            $new = $store->acquire($request, $policy);
+            $wrongAttempt = new Claim($old->attempt, $new->token());
+            self::same(false, $store->renew($wrongAttempt));
+            self::same(false, $store->complete($wrongAttempt, 'stale'));
+            self::same(true, $store->markUnknown($new));
+            self::same(false, $store->resolveRetryable($old->attempt));
+            self::same(false, $store->resolveCompleted($old->attempt, 'stale'));
+            self::same($new->attempt->id, $store->inspect($request)->attempt->id);
+            self::same(true, $store->resolveCompleted($new->attempt, 'correct'));
+            self::same('correct', $store->inspect($request)->payload);
+        };
+        yield 'observed store time never retreats even across different identities' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock);
+            $policy = new Policy(10, 30);
+            $request = Request::fromPayload('s', 'k', 'a');
+            $other = Request::fromPayload('s', 'other', 'a');
+            $claim = $store->acquire($request, $policy);
+            $clock->time = 109;
+            self::same(null, $store->inspect($other));
+            $clock->time = 101;
+            self::same(true, $store->renew($claim));
+            self::same(119, $store->inspect($request)->leaseUntil);
+            self::same(true, $store->complete($claim, 'result'));
+            self::same(139, $store->inspect($request)->expiresAt);
+            $clock->time = 139;
+            self::same(null, $store->inspect($other));
+            $clock->time = 105;
+            self::same(null, $store->inspect($request));
+        };
     }
 }
