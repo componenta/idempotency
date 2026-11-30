@@ -11,12 +11,11 @@ final class Record
     public State $state = State::Active;
     public readonly Attempt $attempt;
     public ?string $payload = null;
+    public ?Claim $claim;
 
-    public function __construct(public ?Claim $claim, public readonly Policy $policy, public int $until)
+    public function __construct(Claim $claim, public readonly Policy $policy, public int $until)
     {
-        if ($claim === null) {
-            throw new \LogicException('A new record must have an owner.');
-        }
+        $this->claim = $claim;
         $this->attempt = $claim->attempt;
     }
 }

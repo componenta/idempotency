@@ -11,6 +11,7 @@ final class FaultStore implements StoreInterface
     public bool $failAfterAcquisition = false;
     public bool $failAfterCompletion = false;
     public bool $failMarkUnknown = false;
+    public bool $rejectMarkUnknown = false;
     public bool $rejectCompletion = false;
 
     public function __construct(private readonly StoreInterface $inner) {}
@@ -49,7 +50,7 @@ final class FaultStore implements StoreInterface
         if ($this->failMarkUnknown) {
             throw new StoreException('Unable to record uncertainty.');
         }
-        return $this->inner->markUnknown($claim);
+        return !$this->rejectMarkUnknown && $this->inner->markUnknown($claim);
     }
 
     public function abandon(Claim $claim): bool

@@ -21,6 +21,5 @@ final class ContractTest extends TestCase
     public function testContract(Closure $case): void
     {
         $case();
-        self::addToAssertionCount(1);
     }
 }

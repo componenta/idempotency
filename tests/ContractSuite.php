@@ -4,12 +4,17 @@ declare(strict_types=1);
 namespace Componenta\Idempotency\Tests;
 
 use Componenta\Idempotency\{Attempt, Claim, Completed, Conflict, ExecutionBlockedException, Executor, InProgress, MemoryStore, Policy, Request, StoreException, StoreInterface, UncertainExecutionException, Unknown};
+use PHPUnit\Framework\Assert;
 use RuntimeException;
 
 final class ContractSuite
 {
     public static function same(mixed $expected, mixed $actual): void
     {
+        if (class_exists(Assert::class)) {
+            Assert::assertSame($expected, $actual);
+            return;
+        }
         if ($expected !== $actual) {
             throw new RuntimeException('Expected ' . var_export($expected, true) . '; got ' . var_export($actual, true));
         }
@@ -21,10 +26,17 @@ final class ContractSuite
         try {
             $call();
         } catch (\Throwable $e) {
+            if (class_exists(Assert::class)) {
+                Assert::assertInstanceOf($type, $e);
+                return $e;
+            }
             if ($e instanceof $type) {
                 return $e;
             }
             throw $e;
+        }
+        if (class_exists(Assert::class)) {
+            Assert::fail('Expected ' . $type);
         }
         throw new RuntimeException('Expected ' . $type);
     }
@@ -479,6 +491,55 @@ final class ContractSuite
             self::same(null, $store->inspect($other));
             $clock->time = 105;
             self::same(null, $store->inspect($request));
+        };
+        yield 'valid identity boundaries and malformed credentials are distinguished' => static function (): void {
+            $scope = str_repeat('s', 255);
+            $key = str_repeat('k', 255);
+            $r = Request::fromPayload($scope, $key, 'abc');
+            self::same($scope, $r->scope);
+            self::same($key, $r->key);
+            self::same('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', $r->fingerprint);
+            self::throws(\InvalidArgumentException::class, fn () => Request::fromPayload($scope . 's', $key, 'a'));
+            self::throws(\InvalidArgumentException::class, fn () => Request::fromPayload($scope, '', 'a'));
+            self::throws(\InvalidArgumentException::class, fn () => new Request($scope, $key, strtoupper($r->fingerprint)));
+            self::throws(\InvalidArgumentException::class, fn () => new Attempt($r, str_repeat('g', 32)));
+            $attempt = new Attempt($r, str_repeat('a', 32));
+            self::throws(\InvalidArgumentException::class, fn () => new Claim($attempt, str_repeat('g', 64)));
+        };
+        yield 'restoration rejects missing fields and forbidden object restoration' => static function (): void {
+            foreach ([Request::class, Policy::class, Attempt::class] as $class) {
+                $bytes = sprintf('O:%d:"%s":0:{}', strlen($class), $class);
+                self::throws(\InvalidArgumentException::class, fn () => unserialize($bytes));
+            }
+            foreach ([Claim::class, MemoryStore::class] as $class) {
+                $bytes = sprintf('O:%d:"%s":0:{}', strlen($class), $class);
+                self::throws(\LogicException::class, fn () => unserialize($bytes));
+            }
+        };
+        yield 'invalid record capacity and invalid prune limit fail before state changes' => static function (): void {
+            $clock = new TestClock();
+            self::throws(\InvalidArgumentException::class, fn () => new MemoryStore($clock, 0));
+            $store = new MemoryStore($clock, 1);
+            $request = Request::fromPayload('s', 'k', 'a');
+            $claim = $store->acquire($request, new Policy(10, 30));
+            self::same(true, $store->complete($claim, 'result'));
+            self::throws(\InvalidArgumentException::class, fn () => $store->pruneExpired(0));
+            self::same('result', $store->inspect($request)->payload);
+        };
+        yield 'rejected uncertainty transition is reported after handler failure' => static function (): void {
+            $clock = new TestClock();
+            $inner = new MemoryStore($clock);
+            $store = new FaultStore($inner);
+            $store->rejectMarkUnknown = true;
+            $executor = new Executor($store, new Policy(10, 30));
+            $request = Request::fromPayload('s', 'k', 'a');
+            $cause = new RuntimeException('external operation failed');
+            $error = self::throws(UncertainExecutionException::class, fn () => $executor->execute($request, static fn () => throw $cause));
+            self::same($cause, $error->getPrevious());
+            self::same('Uncertainty transition rejected.', $error->recordingFailure?->getMessage());
+            self::same(InProgress::class, get_class($inner->inspect($request)));
+            $clock->time = 110;
+            self::same(Unknown::class, get_class($inner->inspect($request)));
         };
     }
 }
