@@ -277,5 +277,172 @@ final class ContractSuite
             $error = self::throws(ExecutionBlockedException::class, fn () => $executor->execute($r, static fn () => throw new RuntimeException('Executed twice')));
             self::same(Unknown::class, get_class($error->reason));
         };
+        yield 'inspection distinguishes states without acquiring ownership' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock, 1);
+            $r = Request::fromPayload('s', 'k', 'a');
+            $other = Request::fromPayload('s', 'k', 'b');
+            $p = new Policy(10, 30);
+            self::same(null, $store->inspect($r));
+            $claim = $store->acquire($r, $p);
+            self::same(110, $store->inspect($r)->leaseUntil);
+            self::same(Conflict::FingerprintMismatch, $store->inspect($other));
+            $clock->time = 110;
+            $unknown = $store->inspect($r);
+            self::same(Unknown::class, get_class($unknown));
+            self::same($claim->attempt->id, $unknown->attempt->id);
+            self::same(true, $store->resolveRetryable($unknown->attempt));
+            self::same(\Componenta\Idempotency\Retryable::class, get_class($store->inspect($r)));
+            self::same(140, $store->inspect($r)->expiresAt);
+            self::same(Conflict::FingerprintMismatch, $store->inspect($other));
+            self::same(Claim::class, get_class($new = $store->acquire($r, $p)));
+            self::same(true, $store->complete($new, 'done'));
+            self::same('done', $store->inspect($r)->payload);
+            $clock->time = 140;
+            self::same(null, $store->inspect($other));
+            self::same(Claim::class, get_class($store->acquire($other, $p)));
+        };
+        yield 'result capacity rejects without losing ownership and frees bytes on expiry or pruning' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock, maxStoredPayloadBytes: 4);
+            $p = new Policy(10, 30);
+            $a = $store->acquire(Request::fromPayload('s', 'a', 'a'), $p);
+            $b = $store->acquire(Request::fromPayload('s', 'b', 'b'), $p);
+            self::same(true, $store->complete($a, "\0\xffab"));
+            self::throws(StoreException::class, fn () => $store->complete($b, 'x'));
+            self::same(InProgress::class, get_class($store->inspect($b->attempt->request)));
+            self::same(true, $store->markUnknown($b));
+            self::throws(StoreException::class, fn () => $store->resolveCompleted($b->attempt, 'x'));
+            $clock->time = 130;
+            self::same(null, $store->inspect($a->attempt->request));
+            self::same(true, $store->resolveCompleted($b->attempt, '1234'));
+            $c = $store->acquire(Request::fromPayload('s', 'c', 'c'), $p);
+            self::throws(StoreException::class, fn () => $store->complete($c, 'x'));
+            $clock->time = 160;
+            self::same(1, $store->pruneExpired());
+            self::same(true, $store->complete($c, '1234'));
+            self::same('1234', $store->inspect($c->attempt->request)->payload);
+        };
+        yield 'zero byte capacity permits empty results and rejects invalid capacity' => static function (): void {
+            $clock = new TestClock();
+            self::throws(\InvalidArgumentException::class, fn () => new MemoryStore($clock, maxStoredPayloadBytes: -1));
+            $store = new MemoryStore($clock, maxStoredPayloadBytes: 0);
+            $p = new Policy(10, 30);
+            $claim = $store->acquire(Request::fromPayload('s', 'k', 'a'), $p);
+            self::throws(StoreException::class, fn () => $store->complete($claim, 'x'));
+            self::same(true, $store->complete($claim, ''));
+            self::same('', $store->inspect($claim->attempt->request)->payload);
+        };
+        yield 'completion failure before commit immediately permits reconciliation but never automatic retry' => static function (): void {
+            $inner = new MemoryStore(new TestClock());
+            $store = new FaultStore($inner);
+            $store->rejectCompletion = true;
+            $p = new Policy(3600, 30);
+            $executor = new Executor($store, $p);
+            $r = Request::fromPayload('s', 'k', 'a');
+            $error = self::throws(UncertainExecutionException::class, fn () => $executor->execute($r, static fn () => 'effect'));
+            self::same(null, $error->recordingFailure);
+            $unknown = $inner->acquire($r, $p);
+            self::same(Unknown::class, get_class($unknown));
+            self::same(true, $inner->resolveCompleted($unknown->attempt, 'effect'));
+            self::same('effect', $executor->execute($r, static fn () => throw new RuntimeException('Executed twice')));
+        };
+        yield 'completion and uncertainty write failures both survive in the exception' => static function (): void {
+            $inner = new MemoryStore(new TestClock());
+            $store = new FaultStore($inner);
+            $store->rejectCompletion = true;
+            $store->failMarkUnknown = true;
+            $executor = new Executor($store, new Policy(10, 30));
+            $r = Request::fromPayload('s', 'k', 'a');
+            $error = self::throws(UncertainExecutionException::class, fn () => $executor->execute($r, static fn () => 'effect'));
+            self::same('Completion transition rejected.', $error->getPrevious()->getMessage());
+            self::same('Unable to record uncertainty.', $error->recordingFailure?->getMessage());
+        };
+        yield 'value objects preserve constructor invariants when restored' => static function (): void {
+            $p = new Policy(10, 30);
+            $r = Request::fromPayload('s', 'k', 'a');
+            $a = new Attempt($r, str_repeat('a', 32));
+            self::same(10, unserialize(serialize($p))->leaseSeconds);
+            self::same($r->fingerprint, unserialize(serialize($r))->fingerprint);
+            self::same($a->id, unserialize(serialize($a))->id);
+            self::throws(\InvalidArgumentException::class, fn () => unserialize(str_replace('i:10;', 'i:0;', serialize($p))));
+            self::throws(\InvalidArgumentException::class, fn () => unserialize(str_replace('s:1:"s";', 's:0:"";', serialize($r))));
+            self::throws(\InvalidArgumentException::class, fn () => unserialize(str_replace(str_repeat('a', 32), str_repeat('g', 32), serialize($a))));
+        };
+        yield 'lost acquisition acknowledgement never invokes the callback' => static function (): void {
+            $clock = new TestClock();
+            $inner = new MemoryStore($clock);
+            $store = new FaultStore($inner);
+            $store->failAfterAcquisition = true;
+            $executor = new Executor($store, new Policy(10, 30));
+            $r = Request::fromPayload('s', 'k', 'a');
+            $calls = 0;
+            $operation = static function () use (&$calls): string { ++$calls; return 'effect'; };
+            self::throws(StoreException::class, fn () => $executor->execute($r, $operation));
+            self::same(0, $calls);
+            $store->failAfterAcquisition = false;
+            self::same(InProgress::class, get_class($inner->inspect($r)));
+            $clock->time = 110;
+            self::throws(ExecutionBlockedException::class, fn () => $executor->execute($r, $operation));
+            self::same(0, $calls);
+            self::same(Unknown::class, get_class($inner->inspect($r)));
+        };
+        yield 'overlapping fibers and expiry cannot start a second callback' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock);
+            $executor = new Executor($store, new Policy(10, 30));
+            $r = Request::fromPayload('s', 'k', 'a');
+            $fiber = new \Fiber(static fn () => $executor->execute($r, static function (): string {
+                \Fiber::suspend();
+                return 'done';
+            }));
+            $fiber->start();
+            $duplicate = static fn () => $executor->execute($r, static fn () => throw new RuntimeException('Executed twice'));
+            $error = self::throws(ExecutionBlockedException::class, $duplicate);
+            self::same(InProgress::class, get_class($error->reason));
+            $clock->time = 110;
+            $error = self::throws(ExecutionBlockedException::class, $duplicate);
+            self::same(Unknown::class, get_class($error->reason));
+            $fiber->resume();
+            self::same('done', $fiber->getReturn());
+            self::same('done', $duplicate());
+        };
+        yield 'clock failure before acquisition is fail closed and recovery preserves the owner' => static function (): void {
+            $clock = new class implements \Psr\Clock\ClockInterface {
+                public bool $fail = false;
+                public function now(): \DateTimeImmutable
+                {
+                    if ($this->fail) { throw new RuntimeException('clock unavailable'); }
+                    return new \DateTimeImmutable('@100');
+                }
+            };
+            $store = new MemoryStore($clock);
+            $p = new Policy(10, 30);
+            $r = Request::fromPayload('s', 'k', 'a');
+            $clock->fail = true;
+            $executor = new Executor($store, $p);
+            self::throws(StoreException::class, fn () => $executor->execute($r, static fn () => throw new RuntimeException('Executed')));
+            $clock->fail = false;
+            $claim = $store->acquire($r, $p);
+            $clock->fail = true;
+            self::throws(StoreException::class, fn () => $store->complete($claim, 'result'));
+            $clock->fail = false;
+            self::same(true, $store->complete($claim, 'result'));
+            self::same('result', $store->inspect($r)->payload);
+        };
+        yield 'claim and memory store cannot be serialized or expose the token through debug output' => static function (): void {
+            $store = new MemoryStore(new TestClock());
+            $claim = $store->acquire(Request::fromPayload('s', 'k', 'a'), new Policy(10, 30));
+            self::throws(\LogicException::class, fn () => serialize($claim));
+            self::throws(\LogicException::class, fn () => serialize($store));
+            self::throws(\Error::class, fn () => clone $store);
+            ob_start();
+            try {
+                var_dump($claim, $store);
+                self::same(false, str_contains((string) ob_get_contents(), $claim->token()));
+            } finally {
+                ob_end_clean();
+            }
+        };
     }
 }

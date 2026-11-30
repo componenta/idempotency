@@ -11,4 +11,13 @@ final readonly class Policy
             throw new \InvalidArgumentException('Lease and retention must be positive seconds.');
         }
     }
+
+    /** @param array<string, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        if (count($data) !== 2 || !is_int($data['leaseSeconds'] ?? null) || !is_int($data['retentionSeconds'] ?? null)) {
+            throw new \InvalidArgumentException('Invalid serialized policy.');
+        }
+        $this->__construct($data['leaseSeconds'], $data['retentionSeconds']);
+    }
 }

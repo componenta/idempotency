@@ -11,11 +11,18 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     /** @var array<string, Record> */
     private array $records = [];
     private ?int $lastTime = null;
+    private int $storedPayloadBytes = 0;
 
-    public function __construct(private readonly ClockInterface $clock, private readonly int $capacity = 10000)
-    {
+    public function __construct(
+        private readonly ClockInterface $clock,
+        private readonly int $capacity = 10000,
+        private readonly int $maxStoredPayloadBytes = 67108864,
+    ) {
         if ($capacity < 1) {
             throw new \InvalidArgumentException('Capacity must be positive.');
+        }
+        if ($maxStoredPayloadBytes < 0) {
+            throw new \InvalidArgumentException('Payload byte capacity must be non-negative.');
         }
     }
 
@@ -26,18 +33,9 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         $key = self::key($request);
         $record = $this->recordAt($key, $now);
         if ($record !== null) {
-            if (!hash_equals($record->attempt->request->fingerprint, $request->fingerprint)) {
-                return Conflict::FingerprintMismatch;
-            }
-            switch ($record->state) {
-                case State::Active:
-                    return new InProgress($record->until);
-                case State::Unknown:
-                    return new Unknown($record->attempt);
-                case State::Completed:
-                    return new Completed($record->payload ?? throw new \LogicException('Missing result.'), $record->until);
-                case State::Retryable:
-                    break;
+            $status = self::status($record, $request);
+            if (!$status instanceof Retryable) {
+                return $status;
             }
         }
         if ($record === null && count($this->records) >= $this->capacity) {
@@ -51,6 +49,14 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         }
         $this->records[$key] = new Record($claim, $policy, $until);
         return $claim;
+    }
+
+    #[\Override]
+    public function inspect(Request $request): InProgress|Unknown|Completed|Conflict|Retryable|null
+    {
+        $now = $this->now();
+        $record = $this->recordAt(self::key($request), $now);
+        return $record === null ? null : self::status($record, $request);
     }
 
     #[\Override]
@@ -120,7 +126,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         $removed = 0;
         foreach ($this->records as $key => $record) {
             if ($record->until <= $now && ($record->state === State::Completed || $record->state === State::Retryable)) {
-                unset($this->records[$key]);
+                $this->remove($key, $record);
                 if (++$removed === $limit) {
                     break;
                 }
@@ -131,11 +137,13 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
 
     private function __clone() {}
 
+    /** @return array<string, mixed> */
     public function __serialize(): array
     {
         throw new \LogicException('Memory stores must not be serialized.');
     }
 
+    /** @param array<array-key, mixed> $data */
     public function __unserialize(array $data): void
     {
         throw new \LogicException('Memory stores must not be unserialized.');
@@ -179,10 +187,29 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         if ($record->state === State::Active) {
             $record->state = State::Unknown;
         } elseif ($record->state === State::Completed || $record->state === State::Retryable) {
-            unset($this->records[$key]);
+            $this->remove($key, $record);
             return null;
         }
         return $record;
+    }
+
+    private function remove(string $key, Record $record): void
+    {
+        $this->storedPayloadBytes -= strlen($record->payload ?? '');
+        unset($this->records[$key]);
+    }
+
+    private static function status(Record $record, Request $request): InProgress|Unknown|Completed|Conflict|Retryable
+    {
+        if (!hash_equals($record->attempt->request->fingerprint, $request->fingerprint)) {
+            return Conflict::FingerprintMismatch;
+        }
+        return match ($record->state) {
+            State::Active => new InProgress($record->until),
+            State::Unknown => new Unknown($record->attempt),
+            State::Completed => new Completed($record->payload ?? throw new \LogicException('Missing result.'), $record->until),
+            State::Retryable => new Retryable($record->until),
+        };
     }
 
     private function matching(Attempt $attempt, int $now): ?Record
@@ -207,6 +234,11 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     private function settle(Record $record, State $state, int $now, ?string $payload = null): bool
     {
         $until = self::deadline($now, $record->policy->retentionSeconds);
+        $bytes = strlen($payload ?? '');
+        if ($bytes > $this->maxStoredPayloadBytes - $this->storedPayloadBytes) {
+            throw new StoreException('Memory store payload byte capacity reached; prune expired records.');
+        }
+        $this->storedPayloadBytes += $bytes;
         $record->state = $state;
         $record->until = $until;
         $record->claim = null;

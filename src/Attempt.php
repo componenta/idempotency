@@ -11,4 +11,13 @@ final readonly class Attempt
             throw new \InvalidArgumentException('Invalid attempt identifier.');
         }
     }
+
+    /** @param array<string, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        if (count($data) !== 2 || !(($data['request'] ?? null) instanceof Request) || !is_string($data['id'] ?? null)) {
+            throw new \InvalidArgumentException('Invalid serialized attempt.');
+        }
+        $this->__construct($data['request'], $data['id']);
+    }
 }

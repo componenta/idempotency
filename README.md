@@ -27,14 +27,17 @@ No automatic retry follows an arbitrary exception or an expired lease.
 Low-level clients use `StoreInterface` to acquire, renew, complete, mark uncertain,
 or abandon a claim. Abandon only after proving no side effects happened or can
 still happen. The optional `RecoveryStoreInterface` is an operator-facing port,
-not an HTTP-facing service. `PrunableStoreInterface` deletes expired terminal
+not an HTTP-facing service. Its `inspect()` observes a retained operation without
+acquiring ownership; it can report a retryable record or absence. `PrunableStoreInterface` deletes expired terminal
 records, never unresolved ones. See the [normative contract](docs/contract.md).
 
 The caller authenticates and authorizes before acquisition and replay, scopes
 keys by tenant/principal and operation, and supplies a stable fingerprint over
 all semantically relevant input. Use a canonical encoding or an application-owned
 HMAC for sensitive low-entropy inputs. The core treats results as opaque byte
-strings; encoding, payload limits and confidentiality are application responsibilities.
+strings; encoding and confidentiality are application responsibilities. MemoryStore
+limits retained result bytes to 64 MiB by default, configurable via
+`maxStoredPayloadBytes`. It fails closed rather than evicting live records.
 
 ## Guarantees and limits
 
@@ -56,6 +59,7 @@ operations. MemoryStore loses all history when its instance/process ends.
 ```sh
 composer install
 composer test
+composer analyse
 # Same behavioral scenarios without installing development dependencies:
 php tests/run.php
 ```

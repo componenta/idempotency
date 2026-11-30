@@ -8,6 +8,7 @@
         "psr/clock": "^1.0"
     },
     "require-dev": {
+        "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^12.0"
     },
     "autoload": {
@@ -17,6 +18,7 @@
         "psr-4": {"Componenta\\Idempotency\\Tests\\": "tests/"}
     },
     "scripts": {
+        "analyse": "phpstan analyse --no-progress",
         "test": "phpunit",
         "test:standalone": "@php tests/run.php"
     },

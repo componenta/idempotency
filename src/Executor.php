@@ -23,29 +23,48 @@ final readonly class Executor
             throw new ExecutionBlockedException($acquisition);
         }
         try {
-            $payload = $operation();
-            if (!is_string($payload)) {
-                throw new \UnexpectedValueException('Operation must return a byte string.');
-            }
+            $payload = self::invoke($operation);
         } catch (\Throwable $cause) {
-            $recordingFailure = null;
-            try {
-                if (!$this->store->markUnknown($acquisition)) {
-                    throw new StoreException('Uncertainty transition rejected.');
-                }
-            } catch (\Throwable $failure) {
-                $recordingFailure = $failure;
-            }
-            throw new UncertainExecutionException($acquisition->attempt, $cause, $recordingFailure);
+            throw new UncertainExecutionException(
+                $acquisition->attempt,
+                $cause,
+                $this->recordUncertainty($acquisition, true),
+            );
         }
         try {
             if (!$this->store->complete($acquisition, $payload)) {
                 throw new StoreException('Completion transition rejected.');
             }
         } catch (\Throwable $cause) {
-            // A write may have committed; never erase or replace the record here.
-            throw new UncertainExecutionException($acquisition->attempt, $cause);
+            // The write may have committed. Only a still-owned unresolved attempt may change.
+            throw new UncertainExecutionException(
+                $acquisition->attempt,
+                $cause,
+                $this->recordUncertainty($acquisition, false),
+            );
         }
         return $payload;
+    }
+
+    /** @param callable(): mixed $operation */
+    private static function invoke(callable $operation): string
+    {
+        $payload = $operation();
+        if (!is_string($payload)) {
+            throw new \UnexpectedValueException('Operation must return a byte string.');
+        }
+        return $payload;
+    }
+
+    private function recordUncertainty(Claim $claim, bool $reportRejection): ?\Throwable
+    {
+        try {
+            if (!$this->store->markUnknown($claim) && $reportRejection) {
+                return new StoreException('Uncertainty transition rejected.');
+            }
+        } catch (\Throwable $failure) {
+            return $failure;
+        }
+        return null;
     }
 }

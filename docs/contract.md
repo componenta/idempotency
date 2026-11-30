@@ -21,6 +21,10 @@
   are not credentials; administrative authorization is mandatory. Store data and
   capabilities are trusted; no PHP serialization of claims or MemoryStore.
 
+Request, Policy and Attempt validate their invariants on PHP deserialization.
+This does not make PHP unserialize safe for untrusted data. Debug redaction is
+not a security boundary: do not log credentials or sensitive result bytes.
+
 ## State machine
 
 | Current | Operation | Result |
@@ -37,6 +41,12 @@
 | Active or Unknown owner | abandon | Retryable, retention begins now |
 | Unknown matching attempt | resolveCompleted | Completed, retention begins now |
 | Unknown matching attempt | resolveRetryable | Retryable, retention begins now |
+
+`RecoveryStoreInterface::inspect(request)` returns null for absence or an expired
+terminal record, otherwise InProgress, Unknown, Completed, Conflict or Retryable.
+It must not create a claim, consume a retry, extend a deadline or expose ownership
+credentials. It may observe expiry just as acquisition does. A Retryable result
+is advisory; a subsequent acquire still has to win atomically.
 
 All owner mutations reject absent, terminal, stale or incorrect ownership with
 false. Recovery requires the exact current Unknown attempt; a new attempt or a
@@ -71,14 +81,22 @@ No automatic takeover, even on timeout. No generic retry on handler error.
 `Executor` never invokes the callback unless acquire returned Claim. It only
 returns the result after acknowledged completion or replay. Exceptions/invalid
 return from the handler trigger a best-effort markUnknown; failures are preserved.
-An ambiguous completion is never followed by deletion, abandon or blind retry.
+An ambiguous completion also attempts markUnknown conditionally on the original
+owner. A false result can mean that completion already committed or ownership was
+otherwise lost; it cannot overwrite a terminal record. A thrown recording failure
+is preserved. If the store remains unavailable, lease expiry still protects the
+operation. No deletion, abandon or blind retry follows ambiguous completion.
 The low-level API is available for heartbeat, verified no-effect failure, and
 transaction-aware integration; Executor does not manage transactions.
 
 `pruneExpired(limit)` removes at most limit Completed/Retryable expired records,
 not Active or Unknown. MemoryStore can scan the whole bounded map, has a fixed
-record capacity (default 10,000), and fails closed at capacity. It neither limits
-payload bytes nor supports sharing across processes or threads. All its state is
+record capacity (default 10,000) and a total retained payload byte capacity
+(default 64 MiB; zero allows only empty results). Both fail closed rather than
+evict records. A byte-limit rejection does not settle a claim; expired payload
+bytes are reclaimed by observation or pruning. This is a logical byte budget,
+not a PHP process memory limit; record overhead and caller-held copies are extra.
+MemoryStore does not support sharing across processes or threads. All its state is
 owned by the instance. Its clock callback is evaluated before reading mutable
 records; no suspension or application callbacks occur during transitions.
 

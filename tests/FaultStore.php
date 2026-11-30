@@ -8,6 +8,7 @@ use Componenta\Idempotency\{Claim, Completed, Conflict, InProgress, Policy, Requ
 final class FaultStore implements StoreInterface
 {
     public bool $failAcquire = false;
+    public bool $failAfterAcquisition = false;
     public bool $failAfterCompletion = false;
     public bool $failMarkUnknown = false;
     public bool $rejectCompletion = false;
@@ -19,7 +20,11 @@ final class FaultStore implements StoreInterface
         if ($this->failAcquire) {
             throw new StoreException('Acquisition unavailable.');
         }
-        return $this->inner->acquire($request, $policy);
+        $result = $this->inner->acquire($request, $policy);
+        if ($this->failAfterAcquisition) {
+            throw new StoreException('Acquisition acknowledgement lost.');
+        }
+        return $result;
     }
 
     public function renew(Claim $claim): bool

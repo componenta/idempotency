@@ -24,11 +24,13 @@ final readonly class Claim
         return ['attempt' => $this->attempt];
     }
 
+    /** @return array<string, mixed> */
     public function __serialize(): array
     {
         throw new \LogicException('Claims must not be serialized.');
     }
 
+    /** @param array<array-key, mixed> $data */
     public function __unserialize(array $data): void
     {
         throw new \LogicException('Claims must not be unserialized.');
