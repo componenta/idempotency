@@ -1,0 +1,12 @@
+{
+    "source": {"directories": ["src"]},
+    "timeout": 10,
+    "threads": 2,
+    "mutators": {"@default": true},
+    "timeoutsAsEscaped": true,
+    "maxTimeouts": 0,
+    "logs": {
+        "text": "infection.log",
+        "summaryJson": "infection-summary.json"
+    }
+}

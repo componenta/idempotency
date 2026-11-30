@@ -20,3 +20,32 @@ jobs:
       - run: composer analyse
       - run: composer test -- --coverage-text
       - run: composer test:standalone
+  mutation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: pcov
+          tools: composer:v2, infection:0.35.14
+      - run: composer install --no-interaction --prefer-dist
+      - run: infection --version
+      - run: infection --no-interaction
+      - name: Report mutations
+        if: always()
+        run: |
+          if [ -f infection-summary.json ]; then cat infection-summary.json; fi
+          if [ -f infection.log ]; then cat infection.log; fi
+  branches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          coverage: xdebug
+          ini-values: opcache.enable_cli=0
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - run: XDEBUG_MODE=coverage vendor/bin/phpunit --path-coverage --coverage-text

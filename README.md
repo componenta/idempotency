@@ -64,8 +64,14 @@ operations. MemoryStore loses all history when its instance/process ends.
 composer install
 composer test
 composer analyse
+# With Infection 0.35.14 and PCOV or Xdebug installed:
+infection --no-interaction
 # Same behavioral scenarios without installing development dependencies:
 php tests/run.php
 ```
+
+CI runs the independent state-transition matrix, PHPStan, line coverage,
+mutation testing (all default Infection mutators across `src/`), and Xdebug
+branch/path coverage in separate jobs.
 
 [Research and design rationale](docs/research.md).
