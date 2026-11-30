@@ -248,7 +248,9 @@ final class ContractSuite
             $blocked = self::throws(ExecutionBlockedException::class, fn () => $executor->execute($r, static fn () => throw new RuntimeException('Executed twice')));
             self::same(Unknown::class, get_class($blocked->reason));
             $bad = Request::fromPayload('s', 'bad', 'a');
-            self::throws(UncertainExecutionException::class, fn () => $executor->execute($bad, static fn () => 123));
+            $invalid = self::throws(UncertainExecutionException::class, fn () => $executor->execute($bad, static fn () => 123));
+            self::same(\UnexpectedValueException::class, get_class($invalid->getPrevious()));
+            self::same(null, $invalid->recordingFailure);
             self::same(Unknown::class, get_class($store->acquire($bad, $p)));
         };
         yield 'lost completion response does not trigger a second execution' => static function (): void {
@@ -257,7 +259,9 @@ final class ContractSuite
             $store->failAfterCompletion = true;
             $executor = new Executor($store, new Policy(10, 30));
             $r = Request::fromPayload('s', 'k', 'a');
-            self::throws(UncertainExecutionException::class, fn () => $executor->execute($r, static fn () => 'persisted'));
+            $error = self::throws(UncertainExecutionException::class, fn () => $executor->execute($r, static fn () => 'persisted'));
+            self::same('Completion acknowledgement lost.', $error->getPrevious()->getMessage());
+            self::same(null, $error->recordingFailure);
             self::same('persisted', $executor->execute($r, static fn () => throw new RuntimeException('Executed twice')));
         };
         yield 'acquisition failure is fail closed and uncertainty preserves both failures' => static function (): void {
@@ -620,6 +624,7 @@ final class ContractSuite
             self::same(230, $store->inspect($request)->expiresAt);
         };
         yield from StateMatrixSuite::cases();
+        yield from BoundarySuite::cases();
     }
 
     /** @param list<Attempt> $attempts @return list<string> */
