@@ -33,7 +33,7 @@ jobs:
       - run: infection --version
       - name: Verify mutation runner with positive and negative controls
         run: |
-          infection --no-interaction --id=6f01f970d87b4dbf50f56f2339895173 --id=e1b68f2bcea229d442f8d8a4e5e47f77 --log-verbosity=all --logger-text=infection-control.log --logger-summary-json=infection-control.json
+          infection --no-interaction --min-msi=0 --min-covered-msi=0 --id=6f01f970d87b4dbf50f56f2339895173 --id=e1b68f2bcea229d442f8d8a4e5e47f77 --log-verbosity=all --logger-text=infection-control.log --logger-summary-json=infection-control.json
           cat infection-control.log
           cat infection-control.json
           php -r '$s = json_decode(file_get_contents("infection-control.json"), true, 512, JSON_THROW_ON_ERROR)["stats"]; if ($s["totalMutantsCount"] !== 2 || $s["killedCount"] !== 1 || $s["escapedCount"] !== 1) { fwrite(STDERR, "Mutation runner control failed\n"); exit(1); }'

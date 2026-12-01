@@ -4,7 +4,10 @@
     "threads": 2,
     "mutators": {"@default": true},
     "timeoutsAsEscaped": true,
-    "maxTimeouts": 0,
+    // Independently reproduced nonterminating binary-search mutants. Timeouts count as escaped.
+    "maxTimeouts": 4,
+    "minMsi": 90,
+    "minCoveredMsi": 90,
     "logs": {
         "text": "infection.log",
         "summaryJson": "infection-summary.json"

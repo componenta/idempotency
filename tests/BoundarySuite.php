@@ -147,6 +147,17 @@ final class BoundarySuite
             ContractSuite::same([$retry->attempt->id, $e->attempt->id], array_map(static fn (Attempt $attempt): string => $attempt->id, $page));
             ContractSuite::same([], $store->findUnknown(after: $e->attempt->request));
         };
+        yield 'discovery cursors before the first identity and on an empty index are valid' => static function (): void {
+            $store = new MemoryStore(new TestClock());
+            $p = new Policy(10, 30);
+            $before = Request::fromPayload('a', 'first', 'cursor');
+            ContractSuite::same([], $store->findUnknown(after: $before));
+            $only = $store->acquire(Request::fromPayload('z', 'key', 'input'), $p);
+            ContractSuite::same(true, $store->markUnknown($only));
+            $page = $store->findUnknown(after: $before);
+            ContractSuite::same([$only->attempt->id], array_map(static fn (Attempt $attempt): string => $attempt->id, $page));
+            ContractSuite::same([], $store->findUnknown(after: $only->attempt->request));
+        };
         yield 'default record capacity is enforced without silently evicting live owners' => static function (): void {
             $store = new MemoryStore(new TestClock());
             $p = new Policy(10, 30);

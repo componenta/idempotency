@@ -72,6 +72,10 @@ php tests/run.php
 
 CI runs the independent state-transition matrix, PHPStan, line coverage,
 mutation testing (all default Infection mutators across `src/`), and Xdebug
-branch/path coverage in separate jobs.
+branch/path coverage in separate jobs. The mutation job first verifies a known
+killed and a known surviving mutant; it fails if the runner misclassifies
+those controls. Full MSI and covered MSI must each be at least 90%. The four
+independently reproduced nonterminating binary-search mutants may time out;
+timeouts remain escaped, not killed. No source exclusions are configured.
 
 [Research and design rationale](docs/research.md).
