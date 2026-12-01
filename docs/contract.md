@@ -24,6 +24,12 @@
 Request, Policy and Attempt validate their invariants on PHP deserialization.
 This does not make PHP unserialize safe for untrusted data. Debug redaction is
 not a security boundary: do not log credentials or sensitive result bytes.
+The reference implementation marks payload, claim and callback arguments as
+sensitive in its exception stack frames, including internal forwarding frames.
+Adapters must mark their own sensitive parameters; PHP does not inherit parameter
+attributes from interfaces. Caller-owned exception messages, traces and object
+exports remain outside this guarantee. Do not recover secrets from redaction
+wrappers or log them.
 
 ## State machine
 
@@ -80,8 +86,9 @@ All transitions must be linearizable per identity, including comparison, state
 change and creation. No read/check/write sequence without transactional locking
 or an atomic conditional operation. A rejected mutation has no effect except
 expiry observation. `StoreException` denotes infrastructure failures; a thrown
-write error does not prove rollback. An acquisition may have committed even if the acknowledgement was lost; Executor
-never calls the operation in that case. A successful claim must be durable before
+write error does not prove rollback. An acquisition may have committed even if
+the acknowledgement was lost; Executor never calls the operation in that case.
+In a durable external-effects profile, a successful claim must be durable before
 an external operation starts. A production backend must not silently lose live
 records (including via eviction, TTL, asynchronous replication failover or
 restore). If that cannot be guaranteed, its guarantee must be narrowed explicitly.
@@ -106,7 +113,9 @@ The low-level API is available for heartbeat, verified no-effect failure, and
 transaction-aware integration; Executor does not manage transactions.
 
 `pruneExpired(limit)` removes at most limit Completed/Retryable expired records,
-not Active or Unknown. MemoryStore can scan the whole bounded map, has a fixed
+not Active or Unknown. MemoryStore is a non-durable, instance-local reference
+implementation; it cannot protect an operation across process termination.
+It can scan the whole bounded map, has a fixed
 record capacity (default 10,000) and a total retained payload byte capacity
 (default 64 MiB; zero allows only empty results). Both fail closed rather than
 evict records. A byte-limit rejection does not settle a claim; expired payload

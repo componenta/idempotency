@@ -1,62 +1,231 @@
 # Componenta Idempotency
 
-Independent PHP 8.4+ core for duplicate suppression, result replay and conservative
-recovery. No HTTP, CQRS, queue, database or container dependencies. PSR-20 is the
-only runtime package dependency. The bundled MemoryStore is a reference/test
-implementation, not a durable or multi-process production store.
+[![CI](https://github.com/componenta/idempotency/actions/workflows/ci.yml/badge.svg)](https://github.com/componenta/idempotency/actions/workflows/ci.yml)
+[![PHP 8.4+](https://img.shields.io/badge/PHP-8.4%2B-777bb4)](composer.json)
+[![MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-## Usage
+[Русская документация](README.ru.md)
+
+Framework-independent PHP library for preventing duplicate execution of logical
+operations, replaying their results, and reconciling uncertain outcomes.
+Designed for HTTP APIs, command handlers, message consumers and integrations
+that may receive the same operation more than once.
+
+- Atomic claim acquisition, fingerprint validation and ownership checks.
+- Exact, binary-safe result replay within a configurable retention period.
+- Conservative lease expiry: an uncertain operation is never retried automatically.
+- Separate capabilities for inspection, reconciliation, discovery and cleanup.
+- PSR-20 clock; no framework, database or serialization dependency.
+
+**Production boundary:** the included `MemoryStore` is an in-process reference
+implementation. It does not survive process termination and is not shared
+between workers. Persistent adapters and framework integrations are not included.
+Do not use it to protect real payments or other operations requiring durable
+duplicate suppression.
+
+## Installation
+
+PHP 8.4 or newer within PHP 8.x, Composer and `psr/clock` 1.x.
+
+For the development branch, before a stable package is published:
+
+```sh
+composer config repositories.componenta-idempotency vcs https://github.com/componenta/idempotency.git
+composer require componenta/idempotency:dev-main
+```
+
+After a stable package is available through your Composer repositories:
+
+```sh
+composer require componenta/idempotency
+```
+
+## Quick start
+
+The following example uses a single store instance and a simulated operation.
+The second call returns the saved bytes without invoking the operation again.
 
 ```php
 use Componenta\Idempotency\{Executor, MemoryStore, Policy, Request};
+use Psr\Clock\ClockInterface;
 
-// $clock implements Psr\Clock\ClockInterface.
-$executor = new Executor(new MemoryStore($clock), new Policy(30, 86400));
-$request = Request::fromPayload('tenant:42:orders:create', 'client-key', $canonicalBytes);
-$result = $executor->execute($request, fn (): string => $service->createEncodedOrder());
+$clock = new class implements ClockInterface {
+    public function now(): DateTimeImmutable
+    {
+        return new DateTimeImmutable('now');
+    }
+};
+
+$store = new MemoryStore($clock);
+$executor = new Executor($store, new Policy(
+    leaseSeconds: 30,
+    retentionSeconds: 3600,
+));
+
+$request = Request::fromPayload(
+    scope: 'tenant:42:orders:create',
+    key: 'operation-123',
+    payload: '{"sku":"A42","qty":1}',
+);
+
+$executions = 0;
+$operation = static function () use (&$executions): string {
+    ++$executions;
+    return '{"orderId":42}';
+};
+
+$first = $executor->execute($request, $operation);
+$second = $executor->execute($request, $operation);
+
+// $first === $second; $executions === 1
 ```
 
-The first successful call records the exact result bytes. Subsequent calls with
-identical scope, key and fingerprint replay them until retention expires. A
-conflicting fingerprint, active execution or unknown outcome throws
-`ExecutionBlockedException`, whose `reason` distinguishes these cases.
-`UncertainExecutionException` means execution began but its result or recording
-could not be confirmed. It preserves the cause and any failure recording uncertainty.
-No automatic retry follows an arbitrary exception or an expired lease.
+The result is a byte string, including the empty string or binary data. Encode
+the application's result explicitly; the core does not serialize objects or
+normalize JSON. A successful callback is not sufficient by itself: `execute()`
+returns only after the store acknowledges completion or supplies a saved result.
 
-Low-level clients use `StoreInterface` to acquire, renew, complete, mark uncertain,
-or abandon a claim. Abandon only after proving no side effects happened or can
-still happen. The optional `RecoveryStoreInterface` is an operator-facing port,
-not an HTTP-facing service. Its `inspect()` observes a retained operation without
-acquiring ownership; it can report a retryable record or absence.
-`UnknownAttemptProviderInterface` is an optional paginated discovery port for
-operator reconciliation after crashes, including expired active leases. Pass
-the last returned attempt's request as the cursor for the next page. Discovery
-never grants ownership or authorizes retry. `PrunableStoreInterface` deletes
-expired terminal records, never unresolved ones. See the [normative contract](docs/contract.md).
+Runnable example: [examples/basic.php](examples/basic.php).
 
-The caller authenticates and authorizes before acquisition and replay, scopes
-keys by tenant/principal and operation, and supplies a stable fingerprint over
-all semantically relevant input. Use a canonical encoding or an application-owned
-HMAC for sensitive low-entropy inputs. The core treats results as opaque byte
-strings; encoding and confidentiality are application responsibilities. MemoryStore
-limits retained result bytes to 64 MiB by default, configurable via
-`maxStoredPayloadBytes`. It fails closed rather than evicting live records.
+## Operation identity and policy
 
-## Guarantees and limits
+| Type or property | Meaning |
+| --- | --- |
+| `Request::$scope` | Application-defined namespace, including the relevant tenant/principal and operation |
+| `Request::$key` | Stable identifier of one logical operation, reused across retries |
+| `Request::$fingerprint` | 64 lowercase hexadecimal characters representing SHA-256 or HMAC-SHA-256 of the operation's semantic input |
+| `Policy::$leaseSeconds` | Positive integer seconds before an active attempt becomes uncertain |
+| `Policy::$retentionSeconds` | Positive integer seconds to retain a completed or explicitly retryable record after settlement |
 
-A lease is an observation deadline, not permission to steal execution. Expired
-active records become unknown and are retained until authoritative resolution.
-Stale owners cannot settle a later attempt. A definitive late owner can complete
-its own still-unresolved attempt. An administrator may resolve an unknown record
-only after confirming the outcome; retryable resolution also requires quiescence
-or effective fencing of the original execution.
+Scope and key are case-sensitive byte strings of 1–255 bytes each. Identity is
+the pair `(scope, key)`, not the fingerprint alone. Different keys identify
+different operations, even when their payloads are identical.
 
-This is not exactly-once execution. A crash between an external side effect and
-recording its outcome cannot be resolved by this library alone. Use a provider's
-own idempotency key, a transaction with the domain write, unique constraints or
-an outbox as appropriate. Do not use volatile or evicting storage for critical
-operations. MemoryStore loses all history when its instance/process ends.
+`Request::fromPayload()` hashes exactly the supplied bytes. For equivalent
+structured inputs, canonicalize them in the application before hashing.
+For sensitive low-entropy inputs, construct `Request` with an application-owned
+HMAC-SHA-256 instead of an unkeyed hash. Never derive authorization from a key
+or fingerprint. Authenticate and authorize before acquisition **and** replay.
+
+The policy is captured when a new claim is acquired. Duplicate requests cannot
+change the existing deadlines. Deadlines are Unix seconds, exclusive at the
+boundary; retention starts at settlement, not acquisition. After retention
+expires, a key can be acquired again, even with a different fingerprint.
+Choose retention according to the maximum expected retry/delivery horizon.
+
+## States and failure handling
+
+| Acquisition result | Meaning | Caller action |
+| --- | --- | --- |
+| `Claim` | New attempt; ownership granted | Execute once; settle with this claim |
+| `InProgress` | Matching attempt still active | Wait or return a conflict; do not execute |
+| `Completed` | Matching retained result | Replay `payload` unchanged |
+| `Unknown` | Outcome not confirmed | Reconcile; do not execute blindly |
+| `Conflict::FingerprintMismatch` | Key reused for different input | Reject the conflicting request |
+
+`inspect()` additionally returns `Retryable` (a matching new claim is permitted)
+or `null` (no retained record). Inspection does not grant ownership.
+
+A lease is an observation deadline, **not** permission to steal execution.
+Expiry moves an unresolved attempt to `Unknown`; it does not delete the record.
+Only a verified settlement or reconciliation can allow a new execution.
+The original owner can still record a definitive result after expiry, provided
+the attempt has not been settled or superseded.
+
+`Executor::execute(Request $request, callable $operation): string` handles normal
+acquisition and replay. The callback takes no arguments and returns a string.
+It is never invoked when acquisition is blocked or fails.
+
+| Exception | Meaning |
+| --- | --- |
+| `ExecutionBlockedException` | Callback was not invoked; inspect `reason` for `InProgress`, `Unknown` or `Conflict` |
+| `StoreException` during acquisition | Callback was not invoked; the claim write itself may have committed |
+| `UncertainExecutionException` | Callback was invoked but the result or its persistence was not confirmed |
+
+`UncertainExecutionException::$attempt` identifies the attempt.
+`getPrevious()` preserves the original error and `recordingFailure` preserves an
+additional failure to mark uncertainty, if present. A null `recordingFailure`
+does not by itself prove the record is unknown: completion may already have
+committed. Inspect the authoritative store before deciding what to do next.
+
+The executor neither retries nor renews leases automatically. It does not
+provide a transaction around external effects.
+
+## Low-level API
+
+All types below live in `Componenta\Idempotency`.
+
+| `StoreInterface` method | Contract |
+| --- | --- |
+| `acquire(Request, Policy)` | Atomically claim or return one of the acquisition results above |
+| `renew(Claim): bool` | Extend a live active lease using its original policy |
+| `complete(Claim, string): bool` | Persist a definitive result, including after lease expiry if still owned |
+| `markUnknown(Claim): bool` | Record uncertainty while retaining the current owner |
+| `abandon(Claim): bool` | Permit a matching retry only after proving no effects occurred **and** none can still occur |
+
+Owner operations return false for a stale, missing, unauthorized or inapplicable
+claim; storage failures throw `StoreException`. False is not a storage error.
+`Claim::$attempt` identifies the current attempt; `Claim::token()` is a private
+adapter-facing bearer credential, not an identifier to return to API clients.
+
+Use the low-level contract instead of `Executor` when the caller must renew a
+lease, prove a no-effect failure, or coordinate an application transaction.
+
+### Recovery and maintenance
+
+These capabilities are intentionally separate from the execution port.
+
+| Interface | Method | Purpose |
+| --- | --- | --- |
+| `RecoveryStoreInterface` | `inspect(Request)` | Observe a retained record without acquiring it |
+| | `resolveCompleted(Attempt, string): bool` | Record an authoritative result for the exact unknown attempt |
+| | `resolveRetryable(Attempt): bool` | Permit retry only after verifying no effects and quiescence or effective fencing |
+| `UnknownAttemptProviderInterface` | `findUnknown(int $limit = 100, ?Request $after = null): array` | List unknown attempts, including expired active leases |
+| `PrunableStoreInterface` | `pruneExpired(int $limit = 100): int` | Remove at most the specified number of expired terminal records |
+
+Discovery returns a list of `Attempt` values in binary `(scope, key)` order.
+The cursor is exclusive: pass the last returned attempt's `request` for the next
+page. Pages are advisory, not a consistent snapshot; run subsequent sweeps and
+validate the exact attempt again at settlement. A discovered attempt ID is not
+an ownership credential.
+
+Only trusted, authorized recovery operators may use these capabilities.
+An unknown attempt must not be deleted or made retryable just because it is old.
+A new attempt requires proof that previous execution cannot still cause an effect.
+
+## MemoryStore
+
+`MemoryStore(ClockInterface $clock, int $capacity = 10000,
+int $maxStoredPayloadBytes = 67108864)` implements all four store capabilities.
+
+The default limits are 10,000 retained records and 64 MiB of logical result
+bytes. Exceeding either limit fails closed with `StoreException`; there is no
+eviction of unresolved or live records. The byte limit is not a PHP process
+memory limit. Reclaim expired terminal records with `pruneExpired()`.
+Unknown attempts remain retained until reconciled.
+
+The store supports cooperating Fibers in one PHP process and one instance.
+It cannot coordinate different instances, processes, threads or asynchronous
+signal handlers. Keep the instance alive for the lifetime of the in-process
+operations you want to deduplicate.
+
+## Security and production guarantees
+
+Idempotency is not authentication, distributed locking, or exactly-once delivery.
+A crash after an external side effect but before recording completion cannot be
+resolved by this library alone. Use a durable atomic store, the external
+provider's idempotency key, or an appropriately coordinated domain transaction.
+Never infer absence of side effects from a timeout, network error or expired lease.
+
+Keep ownership tokens and sensitive result bytes out of application logs,
+serialization and API responses. The implementation redacts sensitive arguments
+in its own exception stack frames; this is not protection against arbitrary
+object export, caller-owned exception traces or unsafe PHP deserialization.
+Access to the store and recovery interfaces is a trusted application boundary.
+
+- [Normative storage and transaction contract](docs/contract.md): mandatory
+  semantics for alternative storage implementations.
+- [Design rationale and sources](docs/research.md): architecture decisions.
 
 ## Development
 
@@ -64,18 +233,14 @@ operations. MemoryStore loses all history when its instance/process ends.
 composer install
 composer test
 composer analyse
-# With Infection 0.35.14 and PCOV or Xdebug installed:
-infection --no-interaction
-# Same behavioral scenarios without installing development dependencies:
+php examples/basic.php
 php tests/run.php
 ```
 
-CI runs the independent state-transition matrix, PHPStan, line coverage,
-mutation testing (all default Infection mutators across `src/`), and Xdebug
-branch/path coverage in separate jobs. The mutation job first verifies a known
-killed and a known surviving mutant; it fails if the runner misclassifies
-those controls. Full MSI and covered MSI must each be at least 90%. The four
-independently reproduced nonterminating binary-search mutants may time out;
-timeouts remain escaped, not killed. No source exclusions are configured.
+CI checks PHP 8.4 and 8.5, PHPStan at its maximum level, PHPUnit with line and
+branch/path coverage, and Infection mutation testing with a verified positive and
+negative control. The minimum full and covered MSI is 90%.
 
-[Research and design rationale](docs/research.md).
+## License
+
+[MIT](LICENSE).

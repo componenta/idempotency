@@ -16,5 +16,6 @@ so the first response and replay cannot diverge through implicit serialization.
 
 Initial tests were designed against public behavior and run test-first in local
 PHP 8.4.24. The standalone runner is useful when Composer is unavailable;
-PHPUnit consumes the same cases in CI. The initial local pass does not establish
-multi-process safety, mutation coverage, static analysis or production readiness.
+PHPUnit consumes the same cases in CI. The CI workflow runs these cases and the state-transition matrix on PHP 8.4 and
+8.5, with static analysis and separate line, branch/path and mutation reports.
+These checks do not establish multi-process safety or production durability.

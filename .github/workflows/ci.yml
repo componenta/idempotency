@@ -20,6 +20,7 @@ jobs:
       - run: composer analyse
       - run: composer test -- --coverage-text
       - run: composer test:standalone
+      - run: php examples/basic.php
   mutation:
     runs-on: ubuntu-latest
     steps:
