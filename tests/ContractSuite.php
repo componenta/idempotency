@@ -625,6 +625,7 @@ final class ContractSuite
         };
         yield from StateMatrixSuite::cases();
         yield from BoundarySuite::cases();
+        yield from SecuritySuite::cases();
     }
 
     /** @param list<Attempt> $attempts @return list<string> */

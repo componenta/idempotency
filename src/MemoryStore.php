@@ -88,7 +88,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     }
 
     #[\Override]
-    public function complete(Claim $claim, #[\SensitiveParameter] string $payload): bool
+    public function complete(#[\SensitiveParameter] Claim $claim, #[\SensitiveParameter] string $payload): bool
     {
         $now = $this->now();
         $record = $this->owned($claim, $now);
@@ -96,7 +96,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     }
 
     #[\Override]
-    public function renew(Claim $claim): bool
+    public function renew(#[\SensitiveParameter] Claim $claim): bool
     {
         $now = $this->now();
         $record = $this->owned($claim, $now);
@@ -108,7 +108,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     }
 
     #[\Override]
-    public function markUnknown(Claim $claim): bool
+    public function markUnknown(#[\SensitiveParameter] Claim $claim): bool
     {
         $record = $this->owned($claim, $this->now());
         if ($record === null) {
@@ -119,7 +119,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     }
 
     #[\Override]
-    public function abandon(Claim $claim): bool
+    public function abandon(#[\SensitiveParameter] Claim $claim): bool
     {
         $now = $this->now();
         $record = $this->owned($claim, $now);
@@ -259,14 +259,14 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         return $record;
     }
 
-    private function remove(string $key, Record $record): void
+    private function remove(string $key, #[\SensitiveParameter] Record $record): void
     {
         $this->storedPayloadBytes -= strlen($record->payload ?? '');
         unset($this->records[$key]);
         $this->orderedKeys = null;
     }
 
-    private static function status(Record $record, Request $request): InProgress|Unknown|Completed|Conflict|Retryable
+    private static function status(#[\SensitiveParameter] Record $record, Request $request): InProgress|Unknown|Completed|Conflict|Retryable
     {
         if (!hash_equals($record->attempt->request->fingerprint, $request->fingerprint)) {
             return Conflict::FingerprintMismatch;
@@ -289,7 +289,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         return $record;
     }
 
-    private function owned(Claim $claim, int $now): ?Record
+    private function owned(#[\SensitiveParameter] Claim $claim, int $now): ?Record
     {
         $record = $this->matching($claim->attempt, $now);
         if ($record === null || $record->claim === null || !hash_equals($record->claim->token(), $claim->token())) {
@@ -298,7 +298,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         return $record;
     }
 
-    private function settle(Record $record, State $state, int $now, ?string $payload = null): bool
+    private function settle(#[\SensitiveParameter] Record $record, State $state, int $now, #[\SensitiveParameter] ?string $payload = null): bool
     {
         $until = self::deadline($now, $record->policy->retentionSeconds);
         $bytes = strlen($payload ?? '');

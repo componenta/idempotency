@@ -13,7 +13,7 @@ final class Record
     public ?string $payload = null;
     public ?Claim $claim;
 
-    public function __construct(Claim $claim, public readonly Policy $policy, public int $until)
+    public function __construct(#[\SensitiveParameter] Claim $claim, public readonly Policy $policy, public int $until)
     {
         $this->claim = $claim;
         $this->attempt = $claim->attempt;

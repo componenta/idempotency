@@ -13,7 +13,7 @@ final readonly class Executor
      * @throws ExecutionBlockedException Operation was not invoked.
      * @throws UncertainExecutionException Operation was invoked; outcome may be committed.
      */
-    public function execute(Request $request, callable $operation): string
+    public function execute(Request $request, #[\SensitiveParameter] callable $operation): string
     {
         $acquisition = $this->store->acquire($request, $this->policy);
         if ($acquisition instanceof Completed) {
@@ -47,7 +47,7 @@ final readonly class Executor
     }
 
     /** @param callable(): mixed $operation */
-    private static function invoke(callable $operation): string
+    private static function invoke(#[\SensitiveParameter] callable $operation): string
     {
         $payload = $operation();
         if (!is_string($payload)) {
@@ -56,7 +56,7 @@ final readonly class Executor
         return $payload;
     }
 
-    private function recordUncertainty(Claim $claim, bool $reportRejection): ?\Throwable
+    private function recordUncertainty(#[\SensitiveParameter] Claim $claim, bool $reportRejection): ?\Throwable
     {
         try {
             if (!$this->store->markUnknown($claim) && $reportRejection) {

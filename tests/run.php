@@ -7,6 +7,7 @@ require __DIR__ . '/FaultStore.php';
 require __DIR__ . '/TestClock.php';
 require __DIR__ . '/StateMatrixSuite.php';
 require __DIR__ . '/BoundarySuite.php';
+require __DIR__ . '/SecuritySuite.php';
 
 use Componenta\Idempotency\Tests\ContractSuite;
 
