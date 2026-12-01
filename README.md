@@ -109,9 +109,12 @@ or fingerprint. Authenticate and authorize before acquisition **and** replay.
 
 The policy is captured when a new claim is acquired. Duplicate requests cannot
 change the existing deadlines. Deadlines are Unix seconds, exclusive at the
-boundary; retention starts at settlement, not acquisition. After retention
+boundary; retention starts at the settlement time sample, not acquisition or
+acknowledgement. Transaction and acknowledgement delays can shorten the remaining
+lease/retention interval, even to zero. After retention
 expires, a key can be acquired again, even with a different fingerprint.
-Choose retention according to the maximum expected retry/delivery horizon.
+Choose retention according to the maximum expected retry/delivery horizon and
+allow a margin for database and network delays.
 
 ## States and failure handling
 
@@ -182,6 +185,9 @@ These capabilities are intentionally separate from the execution port.
 | | `resolveRetryable(Attempt): bool` | Permit retry only after verifying no effects and quiescence or effective fencing |
 | `UnknownAttemptProviderInterface` | `findUnknown(int $limit = 100, ?Request $after = null): array` | List unknown attempts, including expired active leases |
 | `PrunableStoreInterface` | `pruneExpired(int $limit = 100): int` | Remove at most the specified number of expired terminal records |
+
+Persistent adapters may document a maximum batch size; limits above it are
+rejected, not silently truncated. The default batch size is always supported.
 
 Discovery returns a list of `Attempt` values in binary `(scope, key)` order.
 The cursor is exclusive: pass the last returned attempt's `request` for the next

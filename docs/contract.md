@@ -14,7 +14,13 @@
   shorten the wall-clock interval by less than one second. Backends must not
   revive previously observed expiry on clock rollback. MemoryStore clamps time
   to the maximum observed value; a trustworthy clock is required. Large forward
-  jumps can shorten retention. Checked integer addition; overflow fails closed.
+  jumps can shorten retention. A transactional store measures deadlines from the
+  operation's authoritative sample, not the return or commit acknowledgement.
+  Transaction work, lock waits after sampling, commit and acknowledgement may
+  shorten the interval visible to a caller, even to zero. Lease expiry never
+  grants takeover; retention expiry can permit another execution. Choose
+  retention with a margin for transaction delays and the complete retry horizon.
+  Checked integer addition; overflow fails closed.
 - The 128-bit attempt ID and separate 256-bit ownership token are generated from
   a CSPRNG for each acquisition. Ownership is the matching request, attempt ID
   and token. Never expose tokens to request clients. Attempt references alone
@@ -60,7 +66,9 @@ It returns at most `limit` immutable Attempt values, including logically expired
 Active leases and explicitly Unknown records, ordered lexicographically by the
 raw bytes of `(scope, key)`. The exclusive cursor is the previous page's last
 request; its fingerprint is ignored and its identity need not still exist. The
-limit must be positive. Discovery does not claim, renew, settle or expose owner
+limit must be positive. Adapters may impose a documented maximum batch size
+(at least the default limit of 100); reject larger limits with InvalidArgumentException
+before state changes, never silently clamp them. Discovery does not claim, renew, settle or expose owner
 credentials; observing expiry must not allow the record to become Active again.
 Pages are advisory, not a transactionally consistent snapshot across calls: a
 newly unknown record at or before the cursor is picked up on a subsequent sweep,
@@ -113,7 +121,8 @@ The low-level API is available for heartbeat, verified no-effect failure, and
 transaction-aware integration; Executor does not manage transactions.
 
 `pruneExpired(limit)` removes at most limit Completed/Retryable expired records,
-not Active or Unknown. MemoryStore is a non-durable, instance-local reference
+not Active or Unknown. The same positive and adapter-specific maximum limit
+rules apply as for discovery. MemoryStore is a non-durable, instance-local reference
 implementation; it cannot protect an operation across process termination.
 It can scan the whole bounded map, has a fixed
 record capacity (default 10,000) and a total retained payload byte capacity
