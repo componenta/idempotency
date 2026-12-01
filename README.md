@@ -235,11 +235,14 @@ composer test
 composer analyse
 php examples/basic.php
 php tests/run.php
+composer test:model
 ```
 
 CI checks PHP 8.4 and 8.5, PHPStan at its maximum level, PHPUnit with line and
 branch/path coverage, and Infection mutation testing with a verified positive and
-negative control. The minimum full and covered MSI is 90%.
+negative control. The minimum full and covered MSI is 90%. The separate seeded
+model test compares 50,000 generated transitions against an independent oracle,
+including quota accounting, lazy expiry, clock rollback and recovery pagination.
 
 ## License
 

@@ -20,7 +20,8 @@
     "scripts": {
         "analyse": "phpstan analyse --no-progress",
         "test": "phpunit",
-        "test:standalone": "@php tests/run.php"
+        "test:standalone": "@php tests/run.php",
+        "test:model": "@php tests/model.php"
     },
     "config": {"sort-packages": true}
 }
