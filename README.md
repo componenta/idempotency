@@ -116,7 +116,10 @@ expires, a key can be acquired again, even with a different fingerprint.
 Choose retention according to the maximum expected retry/delivery horizon and
 allow a margin for database and network delays. A new claim is rejected if
 adding either policy duration to the acquisition time would overflow an integer.
-Actual settlement deadlines are checked again against the later time sample.
+At settlement, retention uses the later sample. If it reaches or exceeds
+`PHP_INT_MAX`, `RetentionDeadline::NEVER` is stored instead of stranding the
+attempt. Terminal `expiresAt === RetentionDeadline::NEVER` means no automatic
+expiry. This conservative boundary rule does not apply to active leases.
 
 ## States and failure handling
 

@@ -168,7 +168,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         return $this->transition(function (int $now) use ($limit): int {
             $removed = 0;
             foreach ($this->records as $key => $record) {
-                if ($record->until <= $now && ($record->state === State::Completed || $record->state === State::Retryable)) {
+                if (RetentionDeadline::isExpired($record->until, $now) && ($record->state === State::Completed || $record->state === State::Retryable)) {
                     $this->remove($key, $record);
                     if (++$removed === $limit) {
                         break;
@@ -293,7 +293,8 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         }
         if ($record->state === State::Active) {
             $record->state = State::Unknown;
-        } elseif ($record->state === State::Completed || $record->state === State::Retryable) {
+        } elseif (($record->state === State::Completed || $record->state === State::Retryable)
+            && RetentionDeadline::isExpired($record->until, $now)) {
             $this->remove($key, $record);
             return null;
         }
@@ -356,7 +357,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
 
     private function settle(#[\SensitiveParameter] Record $record, State $state, int $now, #[\SensitiveParameter] ?string $payload = null): bool
     {
-        $until = self::deadline($now, $record->policy->retentionSeconds);
+        $until = RetentionDeadline::calculate($now, $record->policy->retentionSeconds);
         $bytes = strlen($payload ?? '');
         $current = $this->payloadBytes();
         if ($bytes > $this->maxStoredPayloadBytes - $current) {

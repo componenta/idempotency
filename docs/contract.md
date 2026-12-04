@@ -10,7 +10,7 @@
   captures its policy. Duplicates cannot shorten or extend it by passing another
   policy. A new retryable attempt captures a new policy.
 - One authoritative time sample in integer Unix seconds per atomic operation;
-  deadlines are exclusive (`now >= until` means expired). Second quantization may
+  finite deadlines are exclusive (`now >= until` means expired). Second quantization may
   shorten the wall-clock interval by less than one second. Backends must not
   revive previously observed expiry on clock rollback. MemoryStore clamps time
   to the maximum observed value; a trustworthy clock is required. Large forward
@@ -24,7 +24,13 @@
   both lease and retention must be representable when added to the acquisition
   time. This is a feasibility check, not the start of retention. Do not validate
   an incoming policy on a retained result, conflict or blocked attempt. Check
-  the actual deadline again at renewal and settlement; time may have advanced.
+  the lease deadline again at renewal. At settlement, use `RetentionDeadline`:
+  the terminal value `PHP_INT_MAX` is reserved for indefinite retention (including
+  a mathematical sum equal to MAX). If a previously valid policy overflows at
+  settlement, store this sentinel instead of failing or shortening retention.
+  Completed/Retryable with this value never expire automatically; a matching
+  Retryable may still be acquired with a new valid policy. The sentinel does not
+  apply to Active leases. Do not treat it as an ordinary expiry timestamp.
 - The 128-bit attempt ID and separate 256-bit ownership token are generated from
   a CSPRNG for each acquisition. Ownership is the matching request, attempt ID
   and token. Never expose tokens to request clients. Attempt references alone

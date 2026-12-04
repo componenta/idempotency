@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Componenta\Idempotency\Tests;
 
-use Componenta\Idempotency\{Attempt, Claim, Completed, Conflict, ExecutionBlockedException, Executor, InProgress, MemoryStore, Policy, Request, StoreException, Unknown};
+use Componenta\Idempotency\{Attempt, Claim, Completed, Conflict, ExecutionBlockedException, Executor, InProgress, MemoryStore, Policy, Request, RetentionDeadline, Retryable, StoreException, Unknown};
 
 final class BoundarySuite
 {
@@ -37,20 +37,72 @@ final class BoundarySuite
                 }
             }
         };
-        yield 'the largest representable deadline is valid and expires exactly at the boundary' => static function (): void {
+        yield 'maximum lease remains exclusive and terminal MAX is reserved for indefinite retention' => static function (): void {
             $clock = new TestClock();
             $clock->time = PHP_INT_MAX - 10;
             $store = new MemoryStore($clock);
             $request = Request::fromPayload('scope', 'key', 'input');
             $claim = $store->acquire($request, new Policy(10, 10));
+            $active = $store->acquire(Request::fromPayload('scope', 'active', 'input'), new Policy(10, 10));
+            $finite = $store->acquire(Request::fromPayload('scope', 'finite', 'input'), new Policy(10, 9));
             ContractSuite::same(PHP_INT_MAX, $store->inspect($request)->leaseUntil);
             ContractSuite::same(true, $store->complete($claim, 'result'));
-            ContractSuite::same(PHP_INT_MAX, $store->inspect($request)->expiresAt);
+            ContractSuite::same(RetentionDeadline::NEVER, $store->inspect($request)->expiresAt);
+            ContractSuite::same(true, $store->complete($finite, 'finite'));
             $clock->time = PHP_INT_MAX - 1;
+            ContractSuite::same(null, $store->inspect($finite->attempt->request));
             ContractSuite::same('result', $store->inspect($request)->payload);
             $clock->time = PHP_INT_MAX;
-            ContractSuite::same(null, $store->inspect($request));
-            ContractSuite::throws(StoreException::class, fn () => $store->acquire($request, new Policy(1, 1)));
+            ContractSuite::same(Unknown::class, get_class($store->inspect($active->attempt->request)));
+            ContractSuite::same(false, $store->renew($active));
+            ContractSuite::same(true, $store->resolveCompleted($active->attempt, 'late'));
+            ContractSuite::same('late', $store->inspect($active->attempt->request)->payload);
+            ContractSuite::same(0, $store->pruneExpired());
+            ContractSuite::same('result', $store->acquire($request, new Policy(1, 1))->payload);
+            ContractSuite::same(Conflict::FingerprintMismatch, $store->acquire(Request::fromPayload('scope', 'key', 'different'), new Policy(1, 1)));
+            ContractSuite::throws(StoreException::class, fn () => $store->acquire(Request::fromPayload('scope', 'new', 'input'), new Policy(1, 1)));
+        };
+        yield 'late retention overflow permits every terminal transition and prevents premature expiry' => static function (): void {
+            $clock = new TestClock();
+            $clock->time = PHP_INT_MAX - 10;
+            $store = new MemoryStore($clock);
+            $claims = [];
+            foreach (['complete', 'abandon', 'recover-complete', 'recover-retry'] as $key) {
+                $claims[] = $store->acquire(Request::fromPayload('overflow', $key, 'input'), new Policy(5, 10));
+            }
+            ++$clock->time;
+            ContractSuite::same(true, $store->complete($claims[0], 'completed'));
+            ContractSuite::same(true, $store->abandon($claims[1]));
+            ContractSuite::same(true, $store->markUnknown($claims[2]));
+            ContractSuite::same(true, $store->markUnknown($claims[3]));
+            ContractSuite::same(true, $store->resolveCompleted($claims[2]->attempt, 'recovered'));
+            ContractSuite::same(true, $store->resolveRetryable($claims[3]->attempt));
+            foreach ($claims as $i => $claim) {
+                $result = $store->inspect($claim->attempt->request);
+                ContractSuite::same($i % 2 === 0 ? Completed::class : Retryable::class, get_class($result));
+                ContractSuite::same(RetentionDeadline::NEVER, $result->expiresAt);
+                ContractSuite::same(false, $store->complete($claim, 'stale'));
+            }
+            $next = $store->acquire($claims[1]->attempt->request, new Policy(1, 1));
+            ContractSuite::same(Claim::class, get_class($next));
+            ContractSuite::same(true, $store->complete($next, 'retried'));
+            $clock->time = PHP_INT_MAX;
+            ContractSuite::same(1, $store->pruneExpired());
+            ContractSuite::same('completed', $store->inspect($claims[0]->attempt->request)->payload);
+            ContractSuite::same('recovered', $store->inspect($claims[2]->attempt->request)->payload);
+            ContractSuite::same(Retryable::class, get_class($store->inspect($claims[3]->attempt->request)));
+            ContractSuite::same([], $store->findUnknown());
+        };
+        yield 'shared terminal deadline arithmetic is exact except for the reserved MAX sentinel' => static function (): void {
+            ContractSuite::same(PHP_INT_MIN + 1, RetentionDeadline::calculate(PHP_INT_MIN, 1));
+            ContractSuite::same(0, RetentionDeadline::calculate(-1, 1));
+            ContractSuite::same(PHP_INT_MAX - 1, RetentionDeadline::calculate(0, PHP_INT_MAX - 1));
+            ContractSuite::same(RetentionDeadline::NEVER, RetentionDeadline::calculate(1, PHP_INT_MAX));
+            ContractSuite::same(RetentionDeadline::NEVER, RetentionDeadline::calculate(PHP_INT_MAX, 1));
+            ContractSuite::same(false, RetentionDeadline::isExpired(RetentionDeadline::NEVER, PHP_INT_MAX));
+            ContractSuite::same(true, RetentionDeadline::isExpired(PHP_INT_MAX - 1, PHP_INT_MAX - 1));
+            ContractSuite::same(false, RetentionDeadline::isExpired(PHP_INT_MAX - 1, PHP_INT_MAX - 2));
+            ContractSuite::throws(\InvalidArgumentException::class, static fn () => RetentionDeadline::calculate(0, 0));
         };
         yield 'unrepresentable retention rejects new attempts but does not affect retained results' => static function (): void {
             $clock = new TestClock();

@@ -208,16 +208,14 @@ final class ContractSuite
             self::throws(StoreException::class, fn () => $store->acquire($r, new Policy(11, 1)));
             self::throws(StoreException::class, fn () => $store->acquire($r, new Policy(1, 11)));
             self::same(null, $store->inspect($r));
-            $claim = $store->acquire($r, new Policy(5, 10));
+            $claim = $store->acquire($r, new Policy(10, 10));
             self::same(Claim::class, get_class($claim));
             ++$clock->time;
-            self::throws(StoreException::class, fn () => $store->complete($claim, 'result'));
-            self::throws(StoreException::class, fn () => $store->abandon($claim));
+            self::throws(StoreException::class, fn () => $store->renew($claim));
             self::same(InProgress::class, get_class($store->acquire($r, new Policy(1, 1))));
-            self::same(true, $store->markUnknown($claim));
-            self::throws(StoreException::class, fn () => $store->resolveCompleted($claim->attempt, 'result'));
-            self::throws(StoreException::class, fn () => $store->resolveRetryable($claim->attempt));
-            self::same($claim->attempt, $store->inspect($r)->attempt);
+            self::same(true, $store->complete($claim, 'result'));
+            self::same(PHP_INT_MAX, $store->inspect($r)->expiresAt);
+            self::same(false, $store->abandon($claim));
         };
         yield 'executor runs once and replays a binary result' => static function (): void {
             $store = new MemoryStore(new TestClock());
