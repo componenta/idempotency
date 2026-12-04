@@ -140,6 +140,10 @@ records. Fibers may overlap at clock and application-operation boundaries.
 PHP's automatic cyclic garbage collection can run application destructors even
 inside a transition. A same-instance reentrant transition fails with StoreException
 before reading or mutating records; the guard is released in a finally block.
+Terminal records are constructed before publication. If a destructor exception
+interrupts a map update, the next operation rebuilds invalidated derived byte
+accounting; indexes are invalidated before keys change. An exception after a
+publication does not prove that the transition did not occur.
 Do not call the same store from asynchronous signal handlers or other out-of-band
 interrupt callbacks.
 Discovery lazily sorts the bounded map identities, O(n log n) time and O(n)

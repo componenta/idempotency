@@ -12,7 +12,8 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     private array $records = [];
     private ?int $lastTime = null;
     private bool $transitionActive = false;
-    private int $storedPayloadBytes = 0;
+    // Null means that an interrupted mutation invalidated the byte counter.
+    private ?int $storedPayloadBytes = 0;
     /** @var list<string>|null */
     private ?array $orderedKeys = null;
 
@@ -52,10 +53,11 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
             } catch (\Random\RandomException $e) {
                 throw new StoreException('Cannot generate ownership credentials.', 0, $e);
             }
-            $this->records[$key] = new Record($claim, $policy, $until);
+            $replacement = new Record($claim, $policy, $until);
             if ($record === null) {
                 $this->orderedKeys = null;
             }
+            $this->records[$key] = $replacement;
             return $claim;
         });
     }
@@ -300,9 +302,24 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
 
     private function remove(string $key, #[\SensitiveParameter] Record $record): void
     {
-        $this->storedPayloadBytes -= strlen($record->payload ?? '');
-        unset($this->records[$key]);
+        $remaining = $this->payloadBytes() - strlen($record->payload ?? '');
+        // Invalidate derived state before a potentially interruptible map write.
         $this->orderedKeys = null;
+        $this->storedPayloadBytes = null;
+        unset($this->records[$key]);
+        $this->storedPayloadBytes = $remaining;
+    }
+
+    private function payloadBytes(): int
+    {
+        if ($this->storedPayloadBytes !== null) {
+            return $this->storedPayloadBytes;
+        }
+        $bytes = 0;
+        foreach ($this->records as $record) {
+            $bytes += strlen($record->payload ?? '');
+        }
+        return $this->storedPayloadBytes = $bytes;
     }
 
     private static function status(#[\SensitiveParameter] Record $record, Request $request): InProgress|Unknown|Completed|Conflict|Retryable
@@ -341,14 +358,21 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     {
         $until = self::deadline($now, $record->policy->retentionSeconds);
         $bytes = strlen($payload ?? '');
-        if ($bytes > $this->maxStoredPayloadBytes - $this->storedPayloadBytes) {
+        $current = $this->payloadBytes();
+        if ($bytes > $this->maxStoredPayloadBytes - $current) {
             throw new StoreException('Memory store payload byte capacity reached; prune expired records.');
         }
-        $this->storedPayloadBytes += $bytes;
-        $record->state = $state;
-        $record->until = $until;
-        $record->claim = null;
-        $record->payload = $payload;
+        // Build a complete replacement before publishing it. A destructor
+        // exception can interrupt object assignments even with reentry fenced.
+        $replacement = clone $record;
+        $replacement->state = $state;
+        $replacement->until = $until;
+        $replacement->claim = null;
+        $replacement->payload = $payload;
+        $key = self::key($record->attempt->request);
+        $this->storedPayloadBytes = null;
+        $this->records[$key] = $replacement;
+        $this->storedPayloadBytes = $current + $bytes;
         return true;
     }
 }

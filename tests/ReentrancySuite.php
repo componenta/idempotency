@@ -62,6 +62,46 @@ final class ReentrancySuite
             }
             ContractSuite::same(true, $rejections > 0);
         };
+        yield 'uncaught destructor errors cannot publish partial records or corrupt payload accounting' => static function (): void {
+            $rejections = 0;
+            foreach (range(0, 24) as $offset) {
+                $clock = new TestClock();
+                $store = new MemoryStore($clock, maxStoredPayloadBytes: 6);
+                $request = Request::fromPayload('gc', 'interrupted', 'input');
+                $other = Request::fromPayload('gc', 'other', 'input');
+                $claim = $store->acquire($request, new Policy(10, 30));
+                ContractSuite::same(true, $claim instanceof Claim);
+                $rejections += self::collectDuring(
+                    static function () use ($store, $claim): void {
+                        try {
+                            ContractSuite::same(true, $store->complete($claim, 'result'));
+                        } catch (StoreException $error) {
+                            ContractSuite::same('Reentrant memory store transition is not supported.', $error->getMessage());
+                        }
+                    },
+                    static function () use ($store, $request): void {
+                        $store->inspect($request);
+                    },
+                    $offset,
+                    true,
+                );
+                $observed = $store->inspect($request);
+                if ($observed instanceof InProgress) {
+                    ContractSuite::same(true, $store->complete($claim, 'result'));
+                } else {
+                    ContractSuite::same(true, $observed instanceof Completed);
+                    ContractSuite::same('result', $observed->payload);
+                    ContractSuite::same(false, $store->complete($claim, 'stale'));
+                }
+                $second = $store->acquire($other, new Policy(10, 30));
+                ContractSuite::throws(StoreException::class, static fn () => $store->complete($second, 'x'));
+                $clock->time += 30;
+                ContractSuite::same(1, $store->pruneExpired());
+                ContractSuite::same(true, $store->complete($second, 'second'));
+                ContractSuite::same('second', $store->inspect($other)->payload);
+            }
+            ContractSuite::same(true, $rejections > 0);
+        };
         yield 'all store transitions reject reentry and release the guard after exceptions' => static function (): void {
             $store = new MemoryStore(new TestClock(), maxStoredPayloadBytes: 0);
             $request = Request::fromPayload('gc', 'all-methods', 'input');
@@ -98,7 +138,7 @@ final class ReentrancySuite
     }
 
     /** @param \Closure(): mixed $outer @param \Closure(): void $inner */
-    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset): int
+    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset, bool $propagate = false): int
     {
         $enabled = gc_enabled();
         $failure = null;
@@ -107,13 +147,16 @@ final class ReentrancySuite
         gc_collect_cycles();
         gc_disable();
         try {
-            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked): void {
+            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked, $propagate): void {
                 $invoked = true;
                 try {
                     $inner();
                 } catch (StoreException $error) {
                     if ($error->getMessage() === 'Reentrant memory store transition is not supported.') {
                         ++$rejected;
+                        if ($propagate) {
+                            throw $error;
+                        }
                     } else {
                         $failure = $error;
                     }
