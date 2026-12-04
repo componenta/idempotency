@@ -103,7 +103,15 @@ final class ReentrancySuite
             ContractSuite::same(true, $rejections > 0);
         };
         yield 'all store transitions reject reentry and release the guard after exceptions' => static function (): void {
-            $store = new MemoryStore(new TestClock(), maxStoredPayloadBytes: 0);
+            $clock = new class implements \Psr\Clock\ClockInterface {
+                public int $reads = 0;
+                public function now(): \DateTimeImmutable
+                {
+                    ++$this->reads;
+                    return new \DateTimeImmutable('@100');
+                }
+            };
+            $store = new MemoryStore($clock, maxStoredPayloadBytes: 0);
             $request = Request::fromPayload('gc', 'all-methods', 'input');
             $policy = new Policy(10, 30);
             $claim = $store->acquire($request, $policy);
@@ -111,6 +119,7 @@ final class ReentrancySuite
             // Exercise the guard deterministically independent of GC timing.
             // The actual GC tests above establish that this state is reachable.
             $active = new \ReflectionProperty(MemoryStore::class, 'transitionActive');
+            $reads = $clock->reads;
             $active->setValue($store, true);
             try {
                 foreach ([
@@ -127,6 +136,7 @@ final class ReentrancySuite
                 ] as $call) {
                     $error = ContractSuite::throws(StoreException::class, $call);
                     ContractSuite::same('Reentrant memory store transition is not supported.', $error->getMessage());
+                    ContractSuite::same($reads, $clock->reads);
                 }
             } finally {
                 $active->setValue($store, false);
@@ -134,6 +144,42 @@ final class ReentrancySuite
             ContractSuite::throws(StoreException::class, static fn () => $store->complete($claim, 'too large'));
             ContractSuite::same(true, $store->complete($claim, ''));
             ContractSuite::same('', $store->inspect($request)->payload);
+        };
+        yield 'settlement publishes a replacement without mutating the previously published record' => static function (): void {
+            $store = new MemoryStore(new TestClock());
+            $request = Request::fromPayload('gc', 'snapshot', 'input');
+            $claim = $store->acquire($request, new Policy(10, 30));
+            // An interrupted replacement must not leave the old visible record
+            // half-settled. Retain the old snapshot to verify this invariant.
+            $map = new \ReflectionProperty(MemoryStore::class, 'records');
+            $before = array_values($map->getValue($store))[0];
+            ContractSuite::same(true, $store->complete($claim, 'result'));
+            $after = array_values($map->getValue($store))[0];
+            ContractSuite::same(false, $before === $after);
+            ContractSuite::same(\Componenta\Idempotency\Internal\State::Active, $before->state);
+            ContractSuite::same($claim, $before->claim);
+            ContractSuite::same(null, $before->payload);
+            ContractSuite::same(\Componenta\Idempotency\Internal\State::Completed, $after->state);
+            ContractSuite::same(null, $after->claim);
+            ContractSuite::same('result', $after->payload);
+        };
+        yield 'invalidated payload accounting rebuilds exactly after interrupted publication or deletion' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock, maxStoredPayloadBytes: 3);
+            $first = $store->acquire(Request::fromPayload('gc', 'first', 'input'), new Policy(10, 30));
+            $second = $store->acquire(Request::fromPayload('gc', 'second', 'input'), new Policy(10, 30));
+            ContractSuite::same(true, $store->complete($first, 'abc'));
+            $counter = new \ReflectionProperty(MemoryStore::class, 'storedPayloadBytes');
+            // Null is a supported recovery state, not an arbitrary corrupt count.
+            $counter->setValue($store, null);
+            ContractSuite::throws(StoreException::class, static fn () => $store->complete($second, 'x'));
+            ContractSuite::same(3, $counter->getValue($store));
+            $clock->time += 30;
+            $counter->setValue($store, null);
+            ContractSuite::same(1, $store->pruneExpired());
+            ContractSuite::same(0, $counter->getValue($store));
+            ContractSuite::same(true, $store->complete($second, 'xyz'));
+            ContractSuite::same(3, $counter->getValue($store));
         };
     }
 
