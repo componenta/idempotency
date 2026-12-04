@@ -205,13 +205,18 @@ final class ContractSuite
             $clock->time = PHP_INT_MAX - 10;
             $store = new MemoryStore($clock);
             $r = Request::fromPayload('s', 'k', 'a');
-            self::throws(StoreException::class, fn () => $store->acquire($r, new Policy(11, 1)));
-            self::throws(StoreException::class, fn () => $store->acquire($r, new Policy(1, 11)));
+            foreach ([new Policy(11, 1), new Policy(1, 11)] as $invalidPolicy) {
+                $failure = self::throws(StoreException::class, fn () => $store->acquire($r, $invalidPolicy));
+                self::same('Timestamp overflow.', $failure->getMessage());
+                self::same(null, $failure->getPrevious());
+            }
             self::same(null, $store->inspect($r));
             $claim = $store->acquire($r, new Policy(10, 10));
             self::same(Claim::class, get_class($claim));
             ++$clock->time;
-            self::throws(StoreException::class, fn () => $store->renew($claim));
+            $failure = self::throws(StoreException::class, fn () => $store->renew($claim));
+            self::same('Timestamp overflow.', $failure->getMessage());
+            self::same(null, $failure->getPrevious());
             self::same(InProgress::class, get_class($store->acquire($r, new Policy(1, 1))));
             self::same(true, $store->complete($claim, 'result'));
             self::same(PHP_INT_MAX, $store->inspect($r)->expiresAt);

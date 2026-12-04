@@ -150,10 +150,12 @@ Terminal records are constructed before publication. If a destructor exception
 interrupts a map update, the next operation rebuilds invalidated derived byte
 accounting; indexes are invalidated before keys change. An exception after a
 publication does not prove that the transition did not occur. Exceptions thrown
-during a guarded transition (including application destructor failures) are
-reported as StoreException with the original cause; existing StoreExceptions
-are preserved. This does not cover fatal engine errors or exceptions before
-entering the store method.
+during a public store operation, including closure construction before entering
+the guard and application destructor failures during the transition, are reported
+as StoreException with the original cause; existing StoreExceptions are preserved.
+Explicit argument validation retains its documented InvalidArgumentException
+behavior. Fatal engine errors and failures before entering a store method
+remain outside this guarantee.
 Do not call the same store from asynchronous signal handlers or other out-of-band
 interrupt callbacks.
 Discovery lazily sorts the bounded map identities, O(n log n) time and O(n)

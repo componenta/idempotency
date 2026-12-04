@@ -33,42 +33,50 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
     #[\Override]
     public function acquire(Request $request, Policy $policy): Claim|InProgress|Unknown|Completed|Conflict
     {
-        return $this->transition(function (int $now) use ($request, $policy): Claim|InProgress|Unknown|Completed|Conflict {
-            $key = self::key($request);
-            $record = $this->recordAt($key, $now);
-            if ($record !== null) {
-                $status = self::status($record, $request);
-                if (!$status instanceof Retryable) {
-                    return $status;
+        try {
+            return $this->transition(function (int $now) use ($request, $policy): Claim|InProgress|Unknown|Completed|Conflict {
+                $key = self::key($request);
+                $record = $this->recordAt($key, $now);
+                if ($record !== null) {
+                    $status = self::status($record, $request);
+                    if (!$status instanceof Retryable) {
+                        return $status;
+                    }
                 }
-            }
-            if ($record === null && count($this->records) >= $this->capacity) {
-                throw new StoreException('Memory store capacity reached; prune expired records.');
-            }
-            $until = self::deadline($now, $policy->leaseSeconds);
-            // Reject policies that cannot settle even at the acquisition time.
-            self::deadline($now, $policy->retentionSeconds);
-            try {
-                $claim = new Claim(new Attempt($request, bin2hex(random_bytes(16))), bin2hex(random_bytes(32)));
-            } catch (\Random\RandomException $e) {
-                throw new StoreException('Cannot generate ownership credentials.', 0, $e);
-            }
-            $replacement = new Record($claim, $policy, $until);
-            if ($record === null) {
-                $this->orderedKeys = null;
-            }
-            $this->records[$key] = $replacement;
-            return $claim;
-        });
+                if ($record === null && count($this->records) >= $this->capacity) {
+                    throw new StoreException('Memory store capacity reached; prune expired records.');
+                }
+                $until = self::deadline($now, $policy->leaseSeconds);
+                // Reject policies that cannot settle even at the acquisition time.
+                self::deadline($now, $policy->retentionSeconds);
+                try {
+                    $claim = new Claim(new Attempt($request, bin2hex(random_bytes(16))), bin2hex(random_bytes(32)));
+                } catch (\Random\RandomException $e) {
+                    throw new StoreException('Cannot generate ownership credentials.', 0, $e);
+                }
+                $replacement = new Record($claim, $policy, $until);
+                if ($record === null) {
+                    $this->orderedKeys = null;
+                }
+                $this->records[$key] = $replacement;
+                return $claim;
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function inspect(Request $request): InProgress|Unknown|Completed|Conflict|Retryable|null
     {
-        return $this->transition(function (int $now) use ($request): InProgress|Unknown|Completed|Conflict|Retryable|null {
-            $record = $this->recordAt(self::key($request), $now);
-            return $record === null ? null : self::status($record, $request);
-        });
+        try {
+            return $this->transition(function (int $now) use ($request): InProgress|Unknown|Completed|Conflict|Retryable|null {
+                $record = $this->recordAt(self::key($request), $now);
+                return $record === null ? null : self::status($record, $request);
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
@@ -77,86 +85,114 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         if ($limit < 1) {
             throw new \InvalidArgumentException('Discovery limit must be positive.');
         }
-        return $this->transition(function (int $now) use ($limit, $after): array {
-            $keys = $this->orderedKeys();
-            $attempts = [];
-            $count = count($keys);
-            for ($i = $this->firstAfter($keys, $after); $i < $count; ++$i) {
-                $record = $this->records[$keys[$i]];
-                if ($record->state === State::Unknown
-                    || ($record->state === State::Active && $record->until <= $now)) {
-                    $attempts[] = $record->attempt;
-                    if (count($attempts) === $limit) {
-                        break;
+        try {
+            return $this->transition(function (int $now) use ($limit, $after): array {
+                $keys = $this->orderedKeys();
+                $attempts = [];
+                $count = count($keys);
+                for ($i = $this->firstAfter($keys, $after); $i < $count; ++$i) {
+                    $record = $this->records[$keys[$i]];
+                    if ($record->state === State::Unknown
+                        || ($record->state === State::Active && $record->until <= $now)) {
+                        $attempts[] = $record->attempt;
+                        if (count($attempts) === $limit) {
+                            break;
+                        }
                     }
                 }
-            }
-            return $attempts;
-        });
+                return $attempts;
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function complete(#[\SensitiveParameter] Claim $claim, #[\SensitiveParameter] string $payload): bool
     {
-        return $this->transition(function (int $now) use ($claim, $payload): bool {
-            $record = $this->owned($claim, $now);
-            return $record !== null && $this->settle($record, State::Completed, $now, $payload);
-        });
+        try {
+            return $this->transition(function (int $now) use ($claim, $payload): bool {
+                $record = $this->owned($claim, $now);
+                return $record !== null && $this->settle($record, State::Completed, $now, $payload);
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function renew(#[\SensitiveParameter] Claim $claim): bool
     {
-        return $this->transition(function (int $now) use ($claim): bool {
-            $record = $this->owned($claim, $now);
-            if ($record === null || $record->state !== State::Active) {
-                return false;
-            }
-            $record->until = max($record->until, self::deadline($now, $record->policy->leaseSeconds));
-            return true;
-        });
+        try {
+            return $this->transition(function (int $now) use ($claim): bool {
+                $record = $this->owned($claim, $now);
+                if ($record === null || $record->state !== State::Active) {
+                    return false;
+                }
+                $record->until = max($record->until, self::deadline($now, $record->policy->leaseSeconds));
+                return true;
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function markUnknown(#[\SensitiveParameter] Claim $claim): bool
     {
-        return $this->transition(function (int $now) use ($claim): bool {
-            $record = $this->owned($claim, $now);
-            if ($record === null) {
-                return false;
-            }
-            $record->state = State::Unknown;
-            return true;
-        });
+        try {
+            return $this->transition(function (int $now) use ($claim): bool {
+                $record = $this->owned($claim, $now);
+                if ($record === null) {
+                    return false;
+                }
+                $record->state = State::Unknown;
+                return true;
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function abandon(#[\SensitiveParameter] Claim $claim): bool
     {
-        return $this->transition(function (int $now) use ($claim): bool {
-            $record = $this->owned($claim, $now);
-            return $record !== null && $this->settle($record, State::Retryable, $now);
-        });
+        try {
+            return $this->transition(function (int $now) use ($claim): bool {
+                $record = $this->owned($claim, $now);
+                return $record !== null && $this->settle($record, State::Retryable, $now);
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function resolveCompleted(Attempt $attempt, #[\SensitiveParameter] string $payload): bool
     {
-        return $this->transition(function (int $now) use ($attempt, $payload): bool {
-            $record = $this->matching($attempt, $now);
-            return $record !== null && $record->state === State::Unknown
-                && $this->settle($record, State::Completed, $now, $payload);
-        });
+        try {
+            return $this->transition(function (int $now) use ($attempt, $payload): bool {
+                $record = $this->matching($attempt, $now);
+                return $record !== null && $record->state === State::Unknown
+                    && $this->settle($record, State::Completed, $now, $payload);
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
     public function resolveRetryable(Attempt $attempt): bool
     {
-        return $this->transition(function (int $now) use ($attempt): bool {
-            $record = $this->matching($attempt, $now);
-            return $record !== null && $record->state === State::Unknown
-                && $this->settle($record, State::Retryable, $now);
-        });
+        try {
+            return $this->transition(function (int $now) use ($attempt): bool {
+                $record = $this->matching($attempt, $now);
+                return $record !== null && $record->state === State::Unknown
+                    && $this->settle($record, State::Retryable, $now);
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     #[\Override]
@@ -165,18 +201,22 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         if ($limit < 1) {
             throw new \InvalidArgumentException('Cleanup limit must be positive.');
         }
-        return $this->transition(function (int $now) use ($limit): int {
-            $removed = 0;
-            foreach ($this->records as $key => $record) {
-                if (RetentionDeadline::isExpired($record->until, $now) && ($record->state === State::Completed || $record->state === State::Retryable)) {
-                    $this->remove($key, $record);
-                    if (++$removed === $limit) {
-                        break;
+        try {
+            return $this->transition(function (int $now) use ($limit): int {
+                $removed = 0;
+                foreach ($this->records as $key => $record) {
+                    if (RetentionDeadline::isExpired($record->until, $now) && ($record->state === State::Completed || $record->state === State::Retryable)) {
+                        $this->remove($key, $record);
+                        if (++$removed === $limit) {
+                            break;
+                        }
                     }
                 }
-            }
-            return $removed;
-        });
+                return $removed;
+            });
+        } catch (\Throwable $failure) {
+            throw self::transitionFailure($failure);
+        }
     }
 
     private function __clone() {}
@@ -265,15 +305,17 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         try {
             $now = $this->lastTime = max($sample, $this->lastTime ?? $sample);
             return $operation($now);
-        } catch (StoreException $failure) {
-            throw $failure;
-        } catch (\Throwable $failure) {
-            // A GC destructor may throw before or after a record is published.
-            // Normalize the failure without asserting that publication rolled back.
-            throw new StoreException('Memory store transition failed; inspect authoritative state.', 0, $failure);
         } finally {
             $this->transitionActive = false;
         }
+    }
+
+    private static function transitionFailure(#[\SensitiveParameter] \Throwable $failure): StoreException
+    {
+        // Catch failures even during closure allocation, before transition()
+        // is entered. An exception after publication is not proof of rollback.
+        return $failure instanceof StoreException ? $failure
+            : new StoreException('Memory store transition failed; inspect authoritative state.', 0, $failure);
     }
 
     private function assertIdle(): void

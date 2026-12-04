@@ -151,6 +151,65 @@ final class ReentrancySuite
                 ContractSuite::same($rejections, $failures);
             }
         };
+        yield 'destructor failures during closure construction are normalized at the public API boundary' => static function (): void {
+            foreach (['acquire', 'complete'] as $method) {
+                $injected = $early = $failures = 0;
+                foreach (range(0, 40) as $offset) {
+                    $store = new MemoryStore(new TestClock(), maxStoredPayloadBytes: 6);
+                    $request = Request::fromPayload('gc', 'entry-failure', 'input');
+                    $policy = new Policy(10, 30);
+                    $claim = $method === 'complete' ? $store->acquire($request, $policy) : null;
+                    $original = new \RuntimeException('GC exception at public method entry.');
+                    self::collectDuring(
+                        static function () use ($store, $request, $policy, $method, $claim, $original, &$failures): void {
+                            try {
+                                if ($method === 'acquire') {
+                                    ContractSuite::same(true, $store->acquire($request, $policy) instanceof Claim);
+                                } else {
+                                    ContractSuite::same(true, $store->complete($claim, 'result'));
+                                }
+                            } catch (StoreException $failure) {
+                                ContractSuite::same($original, $failure->getPrevious());
+                                ++$failures;
+                            }
+                        },
+                        static function () use ($method, $original, &$injected, &$early): void {
+                            $inside = $transition = false;
+                            foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                                if (($frame['class'] ?? null) === MemoryStore::class) {
+                                    $inside = $inside || $frame['function'] === $method;
+                                    $transition = $transition || $frame['function'] === 'transition';
+                                }
+                            }
+                            if ($inside) {
+                                ++$injected;
+                                if (!$transition) {
+                                    ++$early;
+                                }
+                                throw $original;
+                            }
+                        },
+                        $offset,
+                        direct: true,
+                    );
+                    $state = $store->inspect($request);
+                    if ($method === 'acquire') {
+                        ContractSuite::same(true, $state === null || $state instanceof InProgress);
+                        ContractSuite::same($state === null ? Claim::class : InProgress::class,
+                            get_class($store->acquire($request, $policy)));
+                    } else {
+                        if ($state instanceof InProgress) {
+                            ContractSuite::same(true, $store->complete($claim, 'result'));
+                        } else {
+                            ContractSuite::same(true, $state instanceof Completed);
+                        }
+                        ContractSuite::same('result', $store->inspect($request)->payload);
+                    }
+                }
+                ContractSuite::same(true, $early > 0);
+                ContractSuite::same($injected, $failures);
+            }
+        };
         yield 'all store transitions reject reentry and release the guard after exceptions' => static function (): void {
             $clock = new class implements \Psr\Clock\ClockInterface {
                 public int $reads = 0;
@@ -233,7 +292,7 @@ final class ReentrancySuite
     }
 
     /** @param \Closure(): mixed $outer @param \Closure(): void $inner */
-    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset, bool $propagate = false, ?\Throwable $replacementFailure = null): int
+    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset, bool $propagate = false, ?\Throwable $replacementFailure = null, bool $direct = false): int
     {
         $enabled = gc_enabled();
         $failure = null;
@@ -242,8 +301,14 @@ final class ReentrancySuite
         gc_collect_cycles();
         gc_disable();
         try {
-            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked, $propagate, $replacementFailure): void {
+            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked, $propagate, $replacementFailure, $direct): void {
                 $invoked = true;
+                if ($direct) {
+                    // The callback itself selects the library stack frame in
+                    // which to throw. Let the original exception propagate.
+                    $inner();
+                    return;
+                }
                 try {
                     $inner();
                 } catch (StoreException $error) {
