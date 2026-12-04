@@ -102,6 +102,55 @@ final class ReentrancySuite
             }
             ContractSuite::same(true, $rejections > 0);
         };
+        yield 'arbitrary destructor exceptions during acquisition and settlement become store failures' => static function (): void {
+            foreach (['acquire', 'complete'] as $operation) {
+                $rejections = 0;
+                $failures = 0;
+                foreach (range(0, 24) as $offset) {
+                    $store = new MemoryStore(new TestClock(), maxStoredPayloadBytes: 6);
+                    $request = Request::fromPayload('gc', 'runtime-failure', 'input');
+                    $policy = new Policy(10, 30);
+                    $claim = $operation === 'complete' ? $store->acquire($request, $policy) : null;
+                    $original = new \RuntimeException('Injected application destructor failure.');
+                    $rejections += self::collectDuring(
+                        static function () use ($store, $request, $policy, $operation, $claim, $original, &$failures): void {
+                            try {
+                                if ($operation === 'acquire') {
+                                    ContractSuite::same(true, $store->acquire($request, $policy) instanceof Claim);
+                                } else {
+                                    ContractSuite::same(true, $store->complete($claim, 'result'));
+                                }
+                            } catch (StoreException $failure) {
+                                ContractSuite::same($original, $failure->getPrevious());
+                                ContractSuite::same('Memory store transition failed; inspect authoritative state.', $failure->getMessage());
+                                ++$failures;
+                            }
+                        },
+                        static fn () => $store->inspect($request),
+                        $offset,
+                        true,
+                        $original,
+                    );
+                    $state = $store->inspect($request);
+                    if ($operation === 'acquire') {
+                        // A thrown error does not promise that acquisition was rolled back.
+                        ContractSuite::same(true, $state === null || $state instanceof InProgress);
+                        $next = $store->acquire($request, $policy);
+                        ContractSuite::same($state === null ? Claim::class : InProgress::class, get_class($next));
+                    } else {
+                        if ($state instanceof InProgress) {
+                            ContractSuite::same(true, $store->complete($claim, 'result'));
+                        } else {
+                            ContractSuite::same(true, $state instanceof Completed);
+                        }
+                        ContractSuite::same('result', $store->inspect($request)->payload);
+                        ContractSuite::same(false, $store->complete($claim, 'stale'));
+                    }
+                }
+                ContractSuite::same(true, $rejections > 0);
+                ContractSuite::same($rejections, $failures);
+            }
+        };
         yield 'all store transitions reject reentry and release the guard after exceptions' => static function (): void {
             $clock = new class implements \Psr\Clock\ClockInterface {
                 public int $reads = 0;
@@ -184,7 +233,7 @@ final class ReentrancySuite
     }
 
     /** @param \Closure(): mixed $outer @param \Closure(): void $inner */
-    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset, bool $propagate = false): int
+    private static function collectDuring(\Closure $outer, \Closure $inner, int $offset, bool $propagate = false, ?\Throwable $replacementFailure = null): int
     {
         $enabled = gc_enabled();
         $failure = null;
@@ -193,7 +242,7 @@ final class ReentrancySuite
         gc_collect_cycles();
         gc_disable();
         try {
-            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked, $propagate): void {
+            $garbage = new class (static function () use ($inner, &$failure, &$rejected, &$invoked, $propagate, $replacementFailure): void {
                 $invoked = true;
                 try {
                     $inner();
@@ -201,7 +250,7 @@ final class ReentrancySuite
                     if ($error->getMessage() === 'Reentrant memory store transition is not supported.') {
                         ++$rejected;
                         if ($propagate) {
-                            throw $error;
+                            throw $replacementFailure ?? $error;
                         }
                     } else {
                         $failure = $error;

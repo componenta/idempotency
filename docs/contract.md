@@ -149,7 +149,11 @@ before reading or mutating records; the guard is released in a finally block.
 Terminal records are constructed before publication. If a destructor exception
 interrupts a map update, the next operation rebuilds invalidated derived byte
 accounting; indexes are invalidated before keys change. An exception after a
-publication does not prove that the transition did not occur.
+publication does not prove that the transition did not occur. Exceptions thrown
+during a guarded transition (including application destructor failures) are
+reported as StoreException with the original cause; existing StoreExceptions
+are preserved. This does not cover fatal engine errors or exceptions before
+entering the store method.
 Do not call the same store from asynchronous signal handlers or other out-of-band
 interrupt callbacks.
 Discovery lazily sorts the bounded map identities, O(n log n) time and O(n)

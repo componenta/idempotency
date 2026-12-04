@@ -265,6 +265,12 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         try {
             $now = $this->lastTime = max($sample, $this->lastTime ?? $sample);
             return $operation($now);
+        } catch (StoreException $failure) {
+            throw $failure;
+        } catch (\Throwable $failure) {
+            // A GC destructor may throw before or after a record is published.
+            // Normalize the failure without asserting that publication rolled back.
+            throw new StoreException('Memory store transition failed; inspect authoritative state.', 0, $failure);
         } finally {
             $this->transitionActive = false;
         }
