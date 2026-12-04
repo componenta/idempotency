@@ -44,6 +44,8 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
             throw new StoreException('Memory store capacity reached; prune expired records.');
         }
         $until = self::deadline($now, $policy->leaseSeconds);
+        // Reject policies that cannot settle even at the acquisition time.
+        self::deadline($now, $policy->retentionSeconds);
         try {
             $claim = new Claim(new Attempt($request, bin2hex(random_bytes(16))), bin2hex(random_bytes(32)));
         } catch (\Random\RandomException $e) {

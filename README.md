@@ -114,7 +114,9 @@ acknowledgement. Transaction and acknowledgement delays can shorten the remainin
 lease/retention interval, even to zero. After retention
 expires, a key can be acquired again, even with a different fingerprint.
 Choose retention according to the maximum expected retry/delivery horizon and
-allow a margin for database and network delays.
+allow a margin for database and network delays. A new claim is rejected if
+adding either policy duration to the acquisition time would overflow an integer.
+Actual settlement deadlines are checked again against the later time sample.
 
 ## States and failure handling
 

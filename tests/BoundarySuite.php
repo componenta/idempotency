@@ -52,6 +52,42 @@ final class BoundarySuite
             ContractSuite::same(null, $store->inspect($request));
             ContractSuite::throws(StoreException::class, fn () => $store->acquire($request, new Policy(1, 1)));
         };
+        yield 'unrepresentable retention rejects new attempts but does not affect retained results' => static function (): void {
+            $clock = new TestClock();
+            $store = new MemoryStore($clock);
+            $request = Request::fromPayload('scope', 'retention', 'input');
+            $conflict = Request::fromPayload('scope', 'retention', 'different');
+            $bad = new Policy(10, PHP_INT_MAX);
+            $good = new Policy(10, 10);
+            $calls = 0;
+            $executor = new Executor($store, $bad);
+            ContractSuite::throws(StoreException::class, static function () use ($executor, $request, &$calls): void {
+                $executor->execute($request, static function () use (&$calls): string {
+                    ++$calls;
+                    return 'effect';
+                });
+            });
+            ContractSuite::same(0, $calls);
+            ContractSuite::same(null, $store->inspect($request));
+            $claim = $store->acquire($request, $good);
+            ContractSuite::same(InProgress::class, get_class($store->acquire($request, $bad)));
+            ContractSuite::same(Conflict::FingerprintMismatch, $store->acquire($conflict, $bad));
+            ContractSuite::same(true, $store->markUnknown($claim));
+            ContractSuite::same($claim->attempt, $store->acquire($request, $bad)->attempt);
+            ContractSuite::same(true, $store->resolveRetryable($claim->attempt));
+            $retryable = $store->inspect($request);
+            ContractSuite::throws(StoreException::class, fn () => $store->acquire($request, $bad));
+            ContractSuite::same($retryable->expiresAt, $store->inspect($request)->expiresAt);
+            $next = $store->acquire($request, $good);
+            ContractSuite::same(Claim::class, get_class($next));
+            ContractSuite::same(false, $store->complete($claim, 'stale'));
+            ContractSuite::same(true, $store->complete($next, 'saved'));
+            ContractSuite::same('saved', $store->acquire($request, $bad)->payload);
+            $clock->time += 10;
+            ContractSuite::throws(StoreException::class, fn () => $store->acquire($conflict, $bad));
+            ContractSuite::same(null, $store->inspect($request));
+            ContractSuite::same(Claim::class, get_class($store->acquire($conflict, $good)));
+        };
         yield 'result budget accumulates across distinct records and empty settlements' => static function (): void {
             $clock = new TestClock();
             $store = new MemoryStore($clock, maxStoredPayloadBytes: 4);

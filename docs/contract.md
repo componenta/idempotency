@@ -20,7 +20,11 @@
   shorten the interval visible to a caller, even to zero. Lease expiry never
   grants takeover; retention expiry can permit another execution. Choose
   retention with a margin for transaction delays and the complete retry horizon.
-  Checked integer addition; overflow fails closed.
+  Checked integer addition; overflow fails closed. Before issuing a new claim,
+  both lease and retention must be representable when added to the acquisition
+  time. This is a feasibility check, not the start of retention. Do not validate
+  an incoming policy on a retained result, conflict or blocked attempt. Check
+  the actual deadline again at renewal and settlement; time may have advanced.
 - The 128-bit attempt ID and separate 256-bit ownership token are generated from
   a CSPRNG for each acquisition. Ownership is the matching request, attempt ID
   and token. Never expose tokens to request clients. Attempt references alone
