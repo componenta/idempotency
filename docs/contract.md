@@ -136,9 +136,12 @@ bytes are reclaimed by observation or pruning. This is a logical byte budget,
 not a PHP process memory limit; record overhead and caller-held copies are extra.
 MemoryStore does not support sharing across processes or threads. All its state is
 owned by the instance. Its clock callback is evaluated before reading mutable
-records; no suspension or application callbacks occur during transitions. Fibers
-may overlap at clock and application-operation boundaries. Do not call the same
-store from asynchronous signal handlers or other out-of-band interrupt callbacks.
+records. Fibers may overlap at clock and application-operation boundaries.
+PHP's automatic cyclic garbage collection can run application destructors even
+inside a transition. A same-instance reentrant transition fails with StoreException
+before reading or mutating records; the guard is released in a finally block.
+Do not call the same store from asynchronous signal handlers or other out-of-band
+interrupt callbacks.
 Discovery lazily sorts the bounded map identities, O(n log n) time and O(n)
 key references. The index is invalidated on insertion/removal, not settlement
 or renewal. A warm page binary-searches the exclusive cursor and scans until
