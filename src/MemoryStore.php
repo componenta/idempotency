@@ -250,9 +250,7 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         // PHP may invoke cyclic garbage destructors during otherwise pure
         // allocations or reference-count changes. Reject reentry before
         // sampling time, and recheck after the potentially suspending clock.
-        if ($this->transitionActive) {
-            throw new StoreException('Reentrant memory store transition is not supported.');
-        }
+        $this->assertIdle();
         try {
             $sample = $this->clock->now()->getTimestamp();
         } catch (\Throwable $e) {
@@ -270,6 +268,12 @@ final class MemoryStore implements StoreInterface, RecoveryStoreInterface, Pruna
         }
     }
 
+    private function assertIdle(): void
+    {
+        if ($this->transitionActive) {
+            throw new StoreException('Reentrant memory store transition is not supported.');
+        }
+    }
 
     private static function deadline(int $now, int $seconds): int
     {
